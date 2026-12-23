@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session wallet",
+    "description": "Shows your DeepSeek account balance and a live estimate of what the current session has spent beside the composer. Click the reading to see the balance breakdown, the tokens included, and any model calls left out of the estimate."
+  }
+}

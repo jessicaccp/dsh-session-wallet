@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Carteira da sessão",
+    "description": "Mostra o saldo da sua conta DeepSeek e uma estimativa atualizada do gasto desta sessão ao lado do compositor. Clique na leitura para ver a composição do saldo, os tokens considerados e eventuais chamadas fora da estimativa."
+  }
+}
