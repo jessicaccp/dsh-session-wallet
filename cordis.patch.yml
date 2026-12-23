@@ -1,0 +1,4 @@
+- insert:
+    - id: session-wallet
+      name: '@local/session-wallet'
+      config: {}
