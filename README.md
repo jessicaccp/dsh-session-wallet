@@ -71,3 +71,7 @@ No runtime dependencies or build step. Tests cover rates, projection, retries, a
 ```powershell
 npm test
 ```
+
+## License
+
+Released under the [MIT License](LICENSE).

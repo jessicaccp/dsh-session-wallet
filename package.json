@@ -2,6 +2,7 @@
   "name": "@local/session-wallet",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Shows the DeepSeek account balance and a local estimate of what the current session has spent, beside the composer.",
   "icon": "./icon.svg",
@@ -18,7 +19,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs"
