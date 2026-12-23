@@ -1,70 +1,72 @@
 # dsh-session-wallet
 
-Plugin para o **DeepSeek Harness** que mostra o saldo da conta DeepSeek e o gasto estimado da sessão abaixo do compositor.
+A **DeepSeek Harness** plugin that shows your DeepSeek account balance and the current session's estimated spend below the composer.
 
-Requer Harness `^0.3.0-rc.5` (Web ou Desktop) e uma conta DeepSeek conectada para exibir o saldo.
+Requires Harness `^0.3.0-rc.5` (Web or Desktop) and a connected DeepSeek account to display the balance.
 
-## Instalação
+## Installation
 
 ```powershell
 git clone https://github.com/jessicaccp/dsh-session-wallet.git
 ```
 
-No Harness, abra **Plugins → Adicionar plug-in** e selecione a pasta clonada. O pacote local chama-se `@local/session-wallet` e não é publicado no npm.
+In Harness, open **Plugins → Add plugin** and select the cloned folder. The local package is named `@local/session-wallet` and is not published to npm.
 
-## Uso
+The interface follows the active Harness locale and includes English and Brazilian Portuguese strings.
 
-A leitura aparece ao lado das estatísticas nativas:
+## Usage
 
-`Saldo US$9,77 · Gasto ~US$0,5201`
+The reading appears alongside the native statistics:
 
-- **Saldo:** recarga + bônus da conta conectada, na moeda original.
-- **Gasto:** estimativa em dólar do consumo da sessão. `~` significa aproximadamente; `≥` significa pelo menos, quando há chamadas sem tarifa.
+`Balance $9.77 · Spent ~$0.5201`
 
-Clique na leitura para abrir o painel com **Saldo da conta**, **Gasto da sessão** e **Tokens da estimativa**. Ele mostra o horário da última consulta, permite **Atualizar** e avisa sobre modelos sem preço ou moedas diferentes. `Esc` ou clique fora fecham.
+- **Balance:** top-up + bonus in the connected account, in its original currency.
+- **Spent:** estimated USD cost of this session's usage. `~` means about; `≥` means at least, when some calls have no configured rate.
 
-O saldo é consultado ao abrir a sessão, ao iniciar ou terminar uma execução, ao voltar para a janela, a cada 30 segundos e manualmente. Em caso de falha, o último valor permanece com aviso de desatualizado.
+Click the reading to open a panel with **Account balance**, **Session spend**, and **Tokens in estimate**. It shows the last refresh time, offers **Refresh**, and warns about unpriced models or different currencies. `Esc` or clicking outside closes it.
 
-Os números usam algarismos tabulares e larguras reservadas para não mover a barra durante o uso. Um slot só cresce se o valor superar o maior comprimento já exibido.
+Balance is read when the session opens, when a run starts or finishes, when the window regains focus, every 30 seconds, and manually. If a refresh fails, the last known value stays visible with an outdated warning.
 
-## Cálculo
+Numbers use tabular figures and reserved widths so the bar does not shift during use. A slot only grows if a value exceeds the widest one already displayed.
 
-O saldo vem de `getBalance`, o serviço de conta já presente no Harness. O plugin não acessa credenciais nem faz chamadas próprias de rede.
+## Calculation
 
-O gasto usa os tokens reportados pelo provedor em cada resposta concluída, incluindo retentativas. Tarifas padrão em **USD por 1 milhão de tokens**, consultadas em 23/12/2026:
+Balance comes from `getBalance`, the account service already provided by Harness. The plugin does not access credentials or make its own network requests.
 
-| Modelo | Período | Cache hit | Cache miss | Saída |
+Spend uses provider-reported tokens from each completed model response, including retries. Default rates are in **USD per 1 million tokens**, checked on 2026-12-23:
+
+| Model | Period | Cache hit | Cache miss | Output |
 |---|---|---|---|---|
-| `deepseek-flash`, `deepseek-v4-flash`, `deepseek-v4-flash-vision-exp` | Pico | 0,006 | 0,30 | 1,20 |
-| idem | Fora de pico | 0,003 | 0,15 | 0,60 |
-| `deepseek-v4-pro` | Pico | 0,044 | 1,32 | 3,96 |
-| idem | Fora de pico | 0,022 | 0,66 | 1,98 |
+| `deepseek-flash`, `deepseek-v4-flash`, `deepseek-v4-flash-vision-exp` | Peak | 0.006 | 0.30 | 1.20 |
+| same | Off-peak | 0.003 | 0.15 | 0.60 |
+| `deepseek-v4-pro` | Peak | 0.044 | 1.32 | 3.96 |
+| same | Off-peak | 0.022 | 0.66 | 1.98 |
 
-Pico padrão: 01:00–04:00 e 06:00–10:00 UTC, de segunda a sexta. Fins de semana são fora de pico. Gravação de cache é cobrada como cache miss. Rotas padrão: `deepseek-account` e `deepseek-official`.
+Default peak hours are 01:00–04:00 and 06:00–10:00 UTC, Monday through Friday. Weekends are off-peak. Cache writes are billed as cache misses. Default routes are `deepseek-account` and `deepseek-official`.
 
-O valor é uma **estimativa local**, não a fatura oficial. Tarifas não são atualizadas automaticamente; chamadas auxiliares fora do log, subagentes, descontos e impostos podem não entrar na conta. O gasto é sempre em USD, sem conversão cambial.
+The value is a **local estimate**, not an official invoice. Rates are not updated automatically; auxiliary calls outside the log, subagents, discounts, and taxes may not be included. Spend is always shown in USD, without currency conversion.
 
-## Configuração
+## Configuration
 
-Os padrões funcionam sem ajustes. Para alterar tarifas, horários ou intervalo, edite a linha `session-wallet` no patch do perfil e reaplique o plugin:
+Defaults work without changes. To adjust rates, schedules, or refresh interval, edit the `session-wallet` row in the profile patch and reapply the plugin:
 
 ```yaml
 - id: session-wallet
   name: '@local/session-wallet'
   config:
-    refreshMs: 30000                 # 0 desliga a consulta periódica
+    refreshMs: 30000                 # 0 disables periodic polling
     providers: [deepseek-account, deepseek-official]
     peakWindowsUtc: [[1, 4], [6, 10]]
-    holidays: ['2027-01-01']         # datas UTC tratadas como fora de pico
+    holidays: ['2027-01-01']         # UTC dates treated as off-peak
     models:
-      meu-modelo:                    # mesclado sobre a tabela padrão; null remove
+      my-model:                      # merged over defaults; null removes an entry
         peak: { cacheHit: 0.006, cacheMiss: 0.3, output: 1.2 }
         offPeak: { cacheHit: 0.003, cacheMiss: 0.15, output: 0.6 }
 ```
 
-## Desenvolvimento
+## Development
 
-Sem dependências próprias de runtime ou etapa de build. Os testes cobrem tarifas, projeção, retentativas e contrato do client:
+No runtime dependencies or build step. Tests cover rates, projection, retries, and the client contract:
 
 ```powershell
 npm test
