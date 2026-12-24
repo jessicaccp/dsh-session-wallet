@@ -25,7 +25,7 @@ The reading appears alongside the native statistics:
 
 Click the reading to open a panel with **Account balance**, **Session spend**, and **Tokens in estimate**. It shows the last refresh time, the configured rate review date (`ratesCheckedOn`), offers **Refresh**, and warns about unpriced models or different currencies. `Esc` or clicking outside closes it.
 
-Balance is read when the session opens, when a run starts or finishes, when the window regains focus or becomes visible, at most every `refreshMs` (30 seconds by default) while the page is visible, and manually. Automatic triggers share a 5-second minimum gap, and failed reads back off exponentially up to 5 minutes (or `refreshMs` when that is larger). Unsupported balance lookups are not retried automatically. If a refresh fails, the last known value stays visible with an outdated warning.
+Balance is read when the session opens, when a run starts or finishes, when the window regains focus or becomes visible, at most every `refreshMs` (30 seconds by default) while the page is visible, and manually. Automatic triggers share a 5-second minimum gap, and failed reads back off exponentially up to 5 minutes (or `refreshMs` when that is larger). A read that does not settle within 30 seconds is treated as a timeout: its in-flight slot is released, the failure follows the normal backoff path, and a late response is ignored. The account Remote call has no AbortSignal and may finish in the background. Unsupported balance lookups are not retried automatically. If a refresh fails, the last known value stays visible with an outdated warning.
 
 Numbers use tabular figures and reserved widths so the reading stays stable during normal use. The layout follows the available composer width, not just the window width: below 620 px (for example while the right sidebar is open) the pill shows only the wallet icon and the total balance value, dropping the labels and the spend reading; if that value still does not fit, it is truncated with an ellipsis. The full reading returns when more space is available, and the panel always shows the complete breakdown.
 
@@ -81,16 +81,16 @@ The plugin has no runtime dependencies. Its source is layered:
 - `src/client/` — browser modules: balance state/scheduler/transport/store, formatting and view models, locale/styles/layout, React hooks and components, and the plugin entry.
 - `index.js` is the host entry; `client.js` is a generated bundle built from `src/client` and committed. Do not edit `client.js` by hand.
 
-Development uses Node.js 24 and dev-only tooling (esbuild, TypeScript, and oxlint). Install and check:
+Development uses Node.js 24 and dev-only tooling (esbuild, TypeScript, oxlint, and jsdom with React for component tests). Install and check:
 
 ```powershell
 npm ci
 npm run check
 ```
 
-`npm run check` runs lint, the TypeScript checkJs pass, verifies that `client.js` matches the source, and runs the tests. After editing `src/client`, run `npm run build` first. The GitHub Actions workflow runs the same check on every push and pull request.
+`npm run check` runs lint, the TypeScript checkJs pass, verifies that `client.js` matches the source, and runs the tests. After editing `src/client`, run `npm run build` first. The GitHub Actions workflow runs the same check on every push and pull request, or manually through workflow dispatch.
 
-Tests cover rates, projection and retries, config-aware checkpoint versions, stable wire views, bounded unpriced model reporting, route-key collisions, malformed-event fuzzing, balance formatting and state derivation, the balance snapshot reducer/scheduler/transport, the store's throttling/backoff/timer behavior, the responsive compact breakpoint and composer-host adapter, and the client registration/theme/manifest/security contract.
+Tests cover rates, projection and retries, config-aware checkpoint versions, stable wire views, bounded unpriced model reporting, route-key collisions, malformed-event fuzzing, balance formatting and state derivation, the balance snapshot reducer/scheduler/transport, the store's throttling/backoff/timeout/late-response behavior, rendered DOM interactions (panel, focus, Escape, outside click, resize), the responsive compact breakpoint with ResizeObserver and its viewport fallback, and the client registration/theme/manifest/security contract.
 
 ## License
 

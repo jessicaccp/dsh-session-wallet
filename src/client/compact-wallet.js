@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from 'react'
 import { COMPACT_WALLET_MAX_HOST_WIDTH } from '../shared/protocol.js'
-import { observeComposerHostWidth } from './composer-host.js'
+import { observeComposerHostWidth, observeViewportWidth } from './composer-host.js'
 
 /**
  * Below this width the dock shows only the wallet icon and the balance value.
@@ -13,9 +13,9 @@ export function isCompactWallet(hostWidth) {
 
 export function useCompactWallet(triggerRef) {
   const [compact, setCompact] = useState(false)
-  useLayoutEffect(
-    () => observeComposerHostWidth(triggerRef.current, width => setCompact(isCompactWallet(width))),
-    [triggerRef],
-  )
+  useLayoutEffect(() => {
+    const update = width => setCompact(isCompactWallet(width))
+    return observeComposerHostWidth(triggerRef.current, update) ?? observeViewportWidth(update)
+  }, [triggerRef])
   return compact
 }

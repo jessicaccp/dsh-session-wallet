@@ -46,6 +46,7 @@ var NANO_PER_USD = 1e9;
 var DEFAULT_REFRESH_MS = 3e4;
 var AUTO_REFRESH_MIN_GAP_MS = 5e3;
 var MAX_NETWORK_BACKOFF_MS = 5 * 6e4;
+var BALANCE_REQUEST_TIMEOUT_MS = 3e4;
 var COMPACT_WALLET_MAX_HOST_WIDTH = 620;
 var SUPPORTED_CURRENCIES = Object.freeze(["USD", "CNY"]);
 
@@ -205,7 +206,8 @@ var BALANCE_ERRORS = Object.freeze({
   UNSUPPORTED: "unsupported",
   NETWORK: "network",
   REMOTE: "remote",
-  BALANCE: "balance"
+  BALANCE: "balance",
+  TIMEOUT: "timeout"
 });
 function initialBalanceSnapshot() {
   return {
@@ -287,6 +289,7 @@ function createBalanceStore(ctx, options = {}) {
   const now = options.now ?? (() => Date.now());
   const scheduleTimeout = options.setTimeout ?? ((callback, delay) => setTimeout(callback, delay));
   const cancelTimeout = options.clearTimeout ?? ((id) => clearTimeout(id));
+  const requestTimeoutMs = options.requestTimeoutMs ?? BALANCE_REQUEST_TIMEOUT_MS;
   let state = initialBalanceSnapshot();
   const listeners = /* @__PURE__ */ new Set();
   let inflight = null;
@@ -294,6 +297,7 @@ function createBalanceStore(ctx, options = {}) {
   let failureStreak = 0;
   let retryAt = 0;
   let lastAttemptAt = -Infinity;
+  let activeAttempt = null;
   function commit(next) {
     if (disposed || sameBalanceSnapshot(state, next)) return;
     state = next;
@@ -340,28 +344,61 @@ function createBalanceStore(ctx, options = {}) {
     if (manual) commit(reduceBalanceSnapshot(state, { type: "refreshing" }));
     lastAttemptAt = now();
     const metadata = balanceMetadata(ctx);
-    let pending;
-    pending = (async () => {
+    const attempt = { active: true, timeoutId: null, cancel: null };
+    let resolveTimeout;
+    const timeout = new Promise((resolve) => {
+      resolveTimeout = resolve;
+    });
+    attempt.cancel = () => {
+      attempt.active = false;
+      if (attempt.timeoutId !== null) {
+        cancelTimeout(attempt.timeoutId);
+        attempt.timeoutId = null;
+      }
+      resolveTimeout();
+    };
+    attempt.timeoutId = scheduleTimeout(() => {
+      if (!attempt.active) return;
+      attempt.active = false;
+      attempt.timeoutId = null;
+      if (!disposed) fail(BALANCE_ERRORS.TIMEOUT);
+      resolveTimeout();
+    }, requestTimeoutMs);
+    const read = (async () => {
+      let result;
       try {
-        const result = await account.getBalance(metadata);
-        if (disposed) return;
+        result = await account.getBalance(metadata);
+      } catch {
+        if (disposed || !attempt.active) return;
+        attempt.active = false;
+        fail(BALANCE_ERRORS.NETWORK);
+        return;
+      }
+      if (disposed || !attempt.active) return;
+      attempt.active = false;
+      try {
         if (!result || result.ok !== true) {
           fail(BALANCE_ERRORS.REMOTE);
           return;
         }
         const value = result.value;
-        if (value === null) {
-          publishSignedOut();
-          return;
-        }
-        if (value.status === "ready") publishBalance(value);
+        if (value === null) publishSignedOut();
+        else if (value.status === "ready") publishBalance(value);
         else fail(BALANCE_ERRORS.BALANCE);
       } catch {
         if (!disposed) fail(BALANCE_ERRORS.NETWORK);
       }
-    })().finally(() => {
+    })();
+    let pending;
+    pending = Promise.race([read, timeout]).finally(() => {
+      if (attempt.timeoutId !== null) {
+        cancelTimeout(attempt.timeoutId);
+        attempt.timeoutId = null;
+      }
+      if (activeAttempt === attempt) activeAttempt = null;
       if (inflight === pending) inflight = null;
     });
+    activeAttempt = attempt;
     inflight = pending;
     return pending;
   }
@@ -392,6 +429,8 @@ function createBalanceStore(ctx, options = {}) {
     disposed = true;
     scheduler.dispose();
     listeners.clear();
+    if (activeAttempt !== null) activeAttempt.cancel();
+    activeAttempt = null;
     inflight = null;
   }
   return {
@@ -433,6 +472,15 @@ function observeComposerHostWidth(trigger, onWidth) {
     observer.disconnect();
   };
 }
+function observeViewportWidth(onWidth) {
+  if (typeof window === "undefined") return void 0;
+  const update = () => onWidth(window.innerWidth);
+  update();
+  window.addEventListener("resize", update);
+  return () => {
+    window.removeEventListener("resize", update);
+  };
+}
 
 // src/client/compact-wallet.js
 function isCompactWallet(hostWidth) {
@@ -440,10 +488,10 @@ function isCompactWallet(hostWidth) {
 }
 function useCompactWallet(triggerRef) {
   const [compact, setCompact] = (0, import_react.useState)(false);
-  (0, import_react.useLayoutEffect)(
-    () => observeComposerHostWidth(triggerRef.current, (width) => setCompact(isCompactWallet(width))),
-    [triggerRef]
-  );
+  (0, import_react.useLayoutEffect)(() => {
+    const update = (width) => setCompact(isCompactWallet(width));
+    return observeComposerHostWidth(triggerRef.current, update) ?? observeViewportWidth(update);
+  }, [triggerRef]);
   return compact;
 }
 
@@ -577,16 +625,16 @@ function deriveBalanceView(balance, t, tag) {
   else if (loading) ariaValue = t("balance.loadingShort");
   else if (balance.status === "signedOut") ariaValue = t("balance.signedOutShort");
   else if (balance.status === "empty") ariaValue = t("balance.unavailableShort");
-  else ariaValue = balance.error === "unsupported" ? t("balance.unsupportedShort") : t("balance.failedShort");
+  else ariaValue = balance.error === BALANCE_ERRORS.UNSUPPORTED ? t("balance.unsupportedShort") : t("balance.failedShort");
   let statusMessage = null;
   let statusTone = "neutral";
   if (balance.status === "idle") statusMessage = t("balance.loading");
   else if (balance.status === "signedOut") statusMessage = t("balance.signedOut");
   else if (balance.status === "empty") statusMessage = t("balance.empty");
   else if (balance.status === "stale") {
-    statusMessage = balance.error === "unsupported" ? t("balance.unsupported") : t("balance.stale");
+    statusMessage = balance.error === BALANCE_ERRORS.UNSUPPORTED ? t("balance.unsupported") : t("balance.stale");
     statusTone = "warn";
-  } else if (balance.error === "unsupported") {
+  } else if (balance.error === BALANCE_ERRORS.UNSUPPORTED) {
     statusMessage = t("balance.unsupported");
     statusTone = "warn";
   } else if (balance.status === "failed") {

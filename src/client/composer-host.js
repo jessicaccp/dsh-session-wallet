@@ -21,3 +21,16 @@ export function observeComposerHostWidth(trigger, onWidth) {
   observer.observe(host)
   return () => { observer.disconnect() }
 }
+
+/**
+ * Last-resort width source for environments without ResizeObserver or when
+ * the DSH composer markup changes. Without it the compact breakpoint would
+ * silently stay disabled forever.
+ */
+export function observeViewportWidth(onWidth) {
+  if (typeof window === 'undefined') return undefined
+  const update = () => onWidth(window.innerWidth)
+  update()
+  window.addEventListener('resize', update)
+  return () => { window.removeEventListener('resize', update) }
+}

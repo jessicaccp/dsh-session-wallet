@@ -6,6 +6,7 @@ export const BALANCE_ERRORS = Object.freeze({
   NETWORK: 'network',
   REMOTE: 'remote',
   BALANCE: 'balance',
+  TIMEOUT: 'timeout',
 })
 
 export function initialBalanceSnapshot() {

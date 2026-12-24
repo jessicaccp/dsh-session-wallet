@@ -1,3 +1,4 @@
+import { BALANCE_ERRORS } from './balance-state.js'
 import { formatEstimatedUsd, formatWalletList, isEnglishLocale, timeText } from './formatting.js'
 
 const ZERO_TOKENS = Object.freeze({
@@ -20,7 +21,7 @@ export function deriveBalanceView(balance, t, tag) {
   else if (loading) ariaValue = t('balance.loadingShort')
   else if (balance.status === 'signedOut') ariaValue = t('balance.signedOutShort')
   else if (balance.status === 'empty') ariaValue = t('balance.unavailableShort')
-  else ariaValue = balance.error === 'unsupported' ? t('balance.unsupportedShort') : t('balance.failedShort')
+  else ariaValue = balance.error === BALANCE_ERRORS.UNSUPPORTED ? t('balance.unsupportedShort') : t('balance.failedShort')
 
   let statusMessage = null
   let statusTone = 'neutral'
@@ -28,9 +29,9 @@ export function deriveBalanceView(balance, t, tag) {
   else if (balance.status === 'signedOut') statusMessage = t('balance.signedOut')
   else if (balance.status === 'empty') statusMessage = t('balance.empty')
   else if (balance.status === 'stale') {
-    statusMessage = balance.error === 'unsupported' ? t('balance.unsupported') : t('balance.stale')
+    statusMessage = balance.error === BALANCE_ERRORS.UNSUPPORTED ? t('balance.unsupported') : t('balance.stale')
     statusTone = 'warn'
-  } else if (balance.error === 'unsupported') {
+  } else if (balance.error === BALANCE_ERRORS.UNSUPPORTED) {
     statusMessage = t('balance.unsupported')
     statusTone = 'warn'
   } else if (balance.status === 'failed') {

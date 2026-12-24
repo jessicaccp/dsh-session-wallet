@@ -1,4 +1,6 @@
-import { AUTO_REFRESH_MIN_GAP_MS, DEFAULT_REFRESH_MS, MAX_NETWORK_BACKOFF_MS } from '../shared/protocol.js'
+import {
+  AUTO_REFRESH_MIN_GAP_MS, BALANCE_REQUEST_TIMEOUT_MS, DEFAULT_REFRESH_MS, MAX_NETWORK_BACKOFF_MS,
+} from '../shared/protocol.js'
 import { createBalanceScheduler } from './balance-scheduler.js'
 import {
   BALANCE_ERRORS, initialBalanceSnapshot, reduceBalanceSnapshot, sameBalanceSnapshot,
@@ -9,6 +11,7 @@ export function createBalanceStore(ctx, options = {}) {
   const now = options.now ?? (() => Date.now())
   const scheduleTimeout = options.setTimeout ?? ((callback, delay) => setTimeout(callback, delay))
   const cancelTimeout = options.clearTimeout ?? (id => clearTimeout(id))
+  const requestTimeoutMs = options.requestTimeoutMs ?? BALANCE_REQUEST_TIMEOUT_MS
 
   let state = initialBalanceSnapshot()
   const listeners = new Set()
@@ -17,6 +20,7 @@ export function createBalanceStore(ctx, options = {}) {
   let failureStreak = 0
   let retryAt = 0
   let lastAttemptAt = -Infinity
+  let activeAttempt = null
 
   function commit(next) {
     if (disposed || sameBalanceSnapshot(state, next)) return
@@ -74,28 +78,62 @@ export function createBalanceStore(ctx, options = {}) {
     if (manual) commit(reduceBalanceSnapshot(state, { type: 'refreshing' }))
     lastAttemptAt = now()
     const metadata = balanceMetadata(ctx)
-    let pending
-    pending = (async () => {
+    const attempt = { active: true, timeoutId: null, cancel: null }
+
+    let resolveTimeout
+    const timeout = new Promise(resolve => { resolveTimeout = resolve })
+    attempt.cancel = () => {
+      attempt.active = false
+      if (attempt.timeoutId !== null) {
+        cancelTimeout(attempt.timeoutId)
+        attempt.timeoutId = null
+      }
+      resolveTimeout()
+    }
+    attempt.timeoutId = scheduleTimeout(() => {
+      if (!attempt.active) return
+      attempt.active = false
+      attempt.timeoutId = null
+      if (!disposed) fail(BALANCE_ERRORS.TIMEOUT)
+      resolveTimeout()
+    }, requestTimeoutMs)
+
+    const read = (async () => {
+      let result
       try {
-        const result = await account.getBalance(metadata)
-        if (disposed) return
+        result = await account.getBalance(metadata)
+      } catch {
+        if (disposed || !attempt.active) return
+        attempt.active = false
+        fail(BALANCE_ERRORS.NETWORK)
+        return
+      }
+      if (disposed || !attempt.active) return
+      attempt.active = false
+      try {
         if (!result || result.ok !== true) {
           fail(BALANCE_ERRORS.REMOTE)
           return
         }
         const value = result.value
-        if (value === null) {
-          publishSignedOut()
-          return
-        }
-        if (value.status === 'ready') publishBalance(value)
+        if (value === null) publishSignedOut()
+        else if (value.status === 'ready') publishBalance(value)
         else fail(BALANCE_ERRORS.BALANCE)
       } catch {
         if (!disposed) fail(BALANCE_ERRORS.NETWORK)
       }
-    })().finally(() => {
+    })()
+
+    let pending
+    pending = Promise.race([read, timeout]).finally(() => {
+      if (attempt.timeoutId !== null) {
+        cancelTimeout(attempt.timeoutId)
+        attempt.timeoutId = null
+      }
+      if (activeAttempt === attempt) activeAttempt = null
       if (inflight === pending) inflight = null
     })
+    activeAttempt = attempt
     inflight = pending
     return pending
   }
@@ -140,6 +178,8 @@ export function createBalanceStore(ctx, options = {}) {
     disposed = true
     scheduler.dispose()
     listeners.clear()
+    if (activeAttempt !== null) activeAttempt.cancel()
+    activeAttempt = null
     inflight = null
   }
 

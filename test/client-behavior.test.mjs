@@ -528,6 +528,54 @@ test('manual refresh joins an in-flight automatic read without another request',
   store.dispose()
 })
 
+test('a hung balance read times out, ignores a late response and allows manual recovery', async () => {
+  const clock = manualClock()
+  let calls = 0
+  let resolveFirst
+  const first = new Promise(resolve => { resolveFirst = resolve })
+  const store = createBalanceStore(storeContext(() => {
+    calls++
+    return calls === 1 ? first : Promise.resolve(readyBalance)
+  }), clock.options)
+  let notifications = 0
+  store.subscribe(() => { notifications++ })
+
+  const timed = store.refresh()
+  assert.equal(calls, 1)
+  assert.equal(notifications, 1)
+  assert.equal(clock.timers.size, 1)
+  const [timerId, timer] = clock.timers.entries().next().value
+  assert.equal(timer.delay, 30_000)
+  clock.timers.delete(timerId)
+  timer.callback()
+  await timed
+
+  assert.equal(store.getSnapshot().status, 'failed')
+  assert.equal(store.getSnapshot().error, 'timeout')
+  assert.equal(store.getSnapshot().refreshing, false)
+  assert.equal(notifications, 2)
+
+  await store.refresh()
+  assert.equal(calls, 2)
+  assert.equal(store.getSnapshot().status, 'ready')
+  const settled = store.getSnapshot()
+
+  resolveFirst({ ok: true, value: { status: 'ready', value: [{ currency: 'USD', balance: '99' }], bonusWallets: [] } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(store.getSnapshot(), settled)
+  assert.equal(store.getSnapshot().topUpWallets[0].amount, 1)
+  store.dispose()
+})
+
+test('dispose clears the timeout timer of a pending balance read', () => {
+  const clock = manualClock()
+  const store = createBalanceStore(storeContext(() => new Promise(() => {})), clock.options)
+  void store.refresh()
+  assert.equal(clock.timers.size, 1)
+  store.dispose()
+  assert.equal(clock.timers.size, 0)
+})
+
 test('disposing the balance store clears its shared periodic timer', () => {
   const clock = manualClock()
   const store = createBalanceStore(storeContext(async () => ({ ok: true, value: null })), clock.options)

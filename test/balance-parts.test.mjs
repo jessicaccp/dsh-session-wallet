@@ -5,7 +5,7 @@ import {
 } from '../src/client/balance-state.js'
 import { createBalanceScheduler } from '../src/client/balance-scheduler.js'
 import { accountRemote, balanceMetadata } from '../src/client/balance-transport.js'
-import { composerHost } from '../src/client/composer-host.js'
+import { composerHost, observeComposerHostWidth, observeViewportWidth } from '../src/client/composer-host.js'
 
 test('the balance snapshot reducer keeps ready, empty, signed-out and failure transitions pure', () => {
   const idle = initialBalanceSnapshot()
@@ -78,4 +78,33 @@ test('the composer host adapter falls back safely when the DSH dock does not exi
   assert.equal(composerHost(trigger), host)
   assert.equal(composerHost(null), null)
   assert.equal(composerHost({ closest: () => null, parentElement: null }), null)
+})
+
+test('the composer adapter reports unavailable ResizeObserver and viewport fallback settles it', () => {
+  const host = { parentElement: null }
+  const trigger = { closest: () => ({ parentElement: host }) }
+  assert.equal(observeComposerHostWidth(trigger, () => {}), undefined)
+
+  const originalWindow = globalThis.window
+  const listeners = new Map()
+  globalThis.window = {
+    innerWidth: 800,
+    addEventListener(type, listener) { listeners.set(type, listener) },
+    removeEventListener(type, listener) {
+      if (listeners.get(type) === listener) listeners.delete(type)
+    },
+  }
+  try {
+    const widths = []
+    const stop = observeViewportWidth(width => widths.push(width))
+    assert.deepEqual(widths, [800])
+    globalThis.window.innerWidth = 360
+    listeners.get('resize')()
+    assert.deepEqual(widths, [800, 360])
+    stop()
+    assert.equal(listeners.size, 0)
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
 })
