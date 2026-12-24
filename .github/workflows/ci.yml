@@ -13,13 +13,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      # v6.0.3+ initializes SHA-256 repositories with the matching object format.
+      - uses: actions/checkout@v7.0.1
         with:
-          # Checkout's default one-commit fetch asks for the trigger SHA by
-          # object id, which can briefly miss right after a push. Fetching the
-          # branch history resolves the same run from refs instead.
+          # Fetch refs/history rather than asking the remote for one object id.
+          # This repository uses SHA-256 object ids.
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           cache: npm
