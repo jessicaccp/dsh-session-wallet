@@ -66,7 +66,7 @@ test('balance view derives all visible and accessible states', () => {
   const base = { topUpWallets: [{ currency: 'USD', amount: 10.2 }], bonusWallets: [], refreshing: false }
   const ready = deriveBalanceView({ ...base, status: 'ready', updatedAt: timestamp, error: null }, keyTranslate, 'pt-BR')
   assert.equal(ready.known, true)
-  assert.equal(ready.shown, 'US$10,20')
+  assert.equal(ready.displayText, 'US$10,20')
   assert.equal(ready.ariaValue, 'US$10,20')
   assert.equal(ready.statusMessage, null)
   assert.deepEqual(structuredClone(ready.currencies), ['USD'])
@@ -74,19 +74,19 @@ test('balance view derives all visible and accessible states', () => {
 
   const stale = deriveBalanceView({ ...base, status: 'stale', updatedAt: timestamp, error: 'network' }, keyTranslate, 'pt-BR')
   assert.equal(stale.stale, true)
-  assert.equal(stale.shown, 'US$10,20')
+  assert.equal(stale.displayText, 'US$10,20')
   assert.equal(stale.statusMessage, 'balance.stale')
   assert.equal(stale.statusTone, 'warn')
   assert.equal(stale.ariaValue, 'US$10,20, balance.staleShort')
 
   const idle = deriveBalanceView({ ...base, topUpWallets: [], status: 'idle', updatedAt: 0, error: null }, keyTranslate, 'pt-BR')
   assert.equal(idle.known, false)
-  assert.equal(idle.shown, '…')
+  assert.equal(idle.displayText, '…')
   assert.equal(idle.ariaValue, 'balance.loadingShort')
   assert.equal(idle.statusMessage, 'balance.loading')
 
   const empty = deriveBalanceView({ ...base, topUpWallets: [], status: 'empty', updatedAt: 0, error: null }, keyTranslate, 'pt-BR')
-  assert.equal(empty.shown, '—')
+  assert.equal(empty.displayText, '—')
   assert.equal(empty.ariaValue, 'balance.unavailableShort')
   assert.equal(empty.statusMessage, 'balance.empty')
 
@@ -98,12 +98,12 @@ test('balance view derives all visible and accessible states', () => {
 test('spend view handles missing projection, priced usage and unpriced lower bounds', () => {
   const loading = deriveSpendView(undefined, keyTranslate, 'en')
   assert.equal(loading.known, false)
-  assert.equal(loading.shown, '…')
+  assert.equal(loading.displayText, '…')
   assert.equal(loading.ariaValue, 'spend.loadingShort')
   assert.equal(loading.totalTokens, 0)
 
   const projection = {
-    estimatedCostNanos: 123_450_000,
+    estimatedCostNanoUsd: 123_450_000,
     pricedAttempts: 2,
     unpricedAttempts: 0,
     unpricedModels: [],
@@ -115,12 +115,12 @@ test('spend view handles missing projection, priced usage and unpriced lower bou
     outputTokens: 50,
   }
   const priced = deriveSpendView(projection, keyTranslate, 'en')
-  assert.equal(priced.shown, '~$0.1235')
+  assert.equal(priced.displayText, '~$0.1235')
   assert.equal(priced.totalTokens, 350)
   assert.equal(priced.ariaValue, 'spend.about')
 
   const partial = deriveSpendView({ ...projection, unpricedAttempts: 1, unpricedModels: ['unknown/unknown', 'other/model'] }, keyTranslate, 'en')
-  assert.equal(partial.shown, '≥$0.1235')
+  assert.equal(partial.displayText, '≥$0.1235')
   assert.equal(partial.ariaValue, 'spend.atLeast')
   assert.equal(partial.modelNames, 'spend.unknownModel, other/model')
   assert.equal(partial.rateNote, 'spend.ratesChecked')
@@ -425,14 +425,14 @@ test('wallet normalization rejects empty or non-string balances and keeps decima
 test('balance view distinguishes failed, loading and unsupported states', () => {
   const base = { topUpWallets: [], bonusWallets: [], updatedAt: 0, refreshing: false }
   const network = deriveBalanceView({ ...base, status: 'failed', error: 'network' }, keyTranslate, 'en')
-  assert.equal(network.shown, '—')
+  assert.equal(network.displayText, '—')
   assert.equal(network.statusTone, 'error')
   assert.equal(network.statusMessage, 'balance.failed')
   assert.equal(network.ariaValue, 'balance.failedShort')
   assert.equal(network.timeLabel, null)
 
   const retrying = deriveBalanceView({ ...base, status: 'failed', error: 'network', refreshing: true }, keyTranslate, 'en')
-  assert.equal(retrying.shown, '…')
+  assert.equal(retrying.displayText, '…')
   assert.equal(retrying.known, false)
 
   const unsupported = deriveBalanceView({ ...base, status: 'failed', error: 'unsupported' }, keyTranslate, 'pt')
@@ -446,7 +446,7 @@ test('balance view distinguishes failed, loading and unsupported states', () => 
   }, keyTranslate, 'en')
   assert.equal(staleUnsupported.stale, true)
   assert.equal(staleUnsupported.statusMessage, 'balance.unsupported')
-  assert.equal(staleUnsupported.shown, '$3.00')
+  assert.equal(staleUnsupported.displayText, '$3.00')
 })
 
 test('balance store rejects malformed or logical failure responses without throwing', async () => {

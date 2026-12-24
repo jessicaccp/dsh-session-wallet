@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NANO_PER_USD, normalizeWalletConfig } from '../lib/pricing.js'
+import { NANO_PER_USD, normalizeWalletConfig } from '../src/host/pricing.js'
 import {
   MAX_UNPRICED_MODELS, createSessionWalletProjection, foldSessionWallet, initSessionWalletState, walletStateVersion,
-} from '../lib/projection.js'
+} from '../src/host/projection.js'
 
 const config = normalizeWalletConfig()
 const usd = amount => Math.round(amount * NANO_PER_USD)
@@ -33,7 +33,7 @@ test('empty state shows zero spend and the configured poll interval', () => {
   assert.deepEqual(view(initSessionWalletState()), {
     refreshMs: 30_000,
     ratesCheckedOn: '2026-12-23',
-    estimatedCostNanos: 0,
+    estimatedCostNanoUsd: 0,
     pricedAttempts: 0,
     unpricedAttempts: 0,
     unpricedModels: [],
@@ -61,9 +61,9 @@ test('prices an assistant message by its own route and settlement time', () => {
   const usage = { inputTokens: 1_200_000, cacheReadTokens: 800_000, outputTokens: 50_000 }
   const state = foldSessionWallet(initSessionWalletState(), messageEvent(1, 1, usage, offPeakTime), config)
   // 1.2M * 0.15 + 0.8M * 0.003 + 0.05M * 0.6 = 0.18 + 0.0024 + 0.03 = 0.2124 USD
-  assert.equal(state.costNanos, usd(0.2124))
+  assert.equal(state.costNanoUsd, usd(0.2124))
   const out = view(state)
-  assert.equal(out.estimatedCostNanos, usd(0.2124))
+  assert.equal(out.estimatedCostNanoUsd, usd(0.2124))
   assert.equal(out.pricedAttempts, 1)
   assert.equal(out.unpricedAttempts, 0)
   assert.equal(out.uncachedInputTokens, 1_200_000)
@@ -76,7 +76,7 @@ test('accumulates across steps and mixes peak and off-peak rates', () => {
   state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 1_000_000 }, offPeakTime), config)
   state = foldSessionWallet(state, messageEvent(1, 2, { inputTokens: 1_000_000 }, peakTime), config)
   state = foldSessionWallet(state, messageEvent(1, 3, { inputTokens: 1_000_000, outputTokens: 1_000_000 }, offPeakTime), config)
-  assert.equal(state.costNanos, usd(0.15 + 0.3 + 0.15 + 0.6))
+  assert.equal(state.costNanoUsd, usd(0.15 + 0.3 + 0.15 + 0.6))
   assert.equal(state.pricedAttempts, 3)
 })
 
@@ -89,12 +89,12 @@ test('models can change within one session without repricing earlier turns', () 
   state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 1_000_000 }, offPeakTime), config)
   state = foldSessionWallet(state, header('deepseek-account', 'deepseek-v4-pro'), config)
   state = foldSessionWallet(state, messageEvent(2, 1, { inputTokens: 1_000_000 }, offPeakTime, 'deepseek-account', 'deepseek-v4-pro'), config)
-  assert.equal(state.costNanos, usd(0.15 + 0.66))
+  assert.equal(state.costNanoUsd, usd(0.15 + 0.66))
   assert.equal(state.route.model, 'deepseek-v4-pro')
   // A retry attempt has no source of its own and inherits the latest request header.
   state = foldSessionWallet(state, attemptEvent(2, 2, { outputTokens: 1_000_000 }), config)
   assert.equal(state.pricedAttempts, 3)
-  assert.equal(state.costNanos, usd(0.15 + 0.66 + 1.98))
+  assert.equal(state.costNanoUsd, usd(0.15 + 0.66 + 1.98))
 })
 
 test('failed attempts with embedded usage are billed; retry adds rather than replaces', () => {
@@ -105,7 +105,7 @@ test('failed attempts with embedded usage are billed; retry adds rather than rep
   }, config)
   const failedUsage = { inputTokens: 1_000_000, outputTokens: 100_000 }
   state = foldSessionWallet(state, attemptEvent(1, 1, failedUsage), config)
-  assert.equal(state.costNanos, usd(0.15 + 0.06))
+  assert.equal(state.costNanoUsd, usd(0.15 + 0.06))
   assert.equal(state.pricedAttempts, 1)
   // A failed attempt with no retry remains counted.
   const beforeRetry = state
@@ -116,7 +116,7 @@ test('failed attempts with embedded usage are billed; retry adds rather than rep
   assert.equal(state.last, null)
   state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 1_000_000, outputTokens: 200_000 }, peakTime), config)
   assert.equal(state.pricedAttempts, 2)
-  assert.equal(state.costNanos, usd(0.15 + 0.06 + 0.3 + 0.24))
+  assert.equal(state.costNanoUsd, usd(0.15 + 0.06 + 0.3 + 0.24))
 
   // retry-started for a different step does not close the active replacement slot.
   const mid = foldSessionWallet(state, messageEvent(2, 1, { inputTokens: 10 }, offPeakTime), config)
@@ -127,18 +127,18 @@ test('a later usage sample in the same attempt replaces the earlier sample', () 
   let state = initSessionWalletState()
   state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 1_000_000, outputTokens: 100_000 }), config)
   const firstCost = usd(0.15 + 0.06)
-  assert.equal(state.costNanos, firstCost)
+  assert.equal(state.costNanoUsd, firstCost)
   assert.equal(foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 1_000_000, outputTokens: 100_000 }), config), state)
 
   // A final message in the same turn/step replaces a partial usage sample without double counting.
   state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 1_000_000, outputTokens: 500_000 }), config)
-  assert.equal(state.costNanos, usd(0.15 + 0.3))
+  assert.equal(state.costNanoUsd, usd(0.15 + 0.3))
   assert.equal(state.pricedAttempts, 1)
   assert.equal(state.tokens.outputTokens, 500_000)
 
   // The same replacement rule applies when the final sample has a different price/model.
   state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 1_000_000, outputTokens: 500_000 }, peakTime, 'deepseek-account', 'deepseek-v4-pro'), config)
-  assert.equal(state.costNanos, usd(1.32 + 1.98))
+  assert.equal(state.costNanoUsd, usd(1.32 + 1.98))
   assert.equal(state.pricedAttempts, 1)
 })
 
@@ -146,7 +146,7 @@ test('an explicit message usage wins over an embedded stream sample', () => {
   const event = messageEvent(1, 1, { inputTokens: 1_000_000 }, offPeakTime)
   event.data.stream = [{ type: 'chunk', time: offPeakTime, chunk: { type: 'usage', usage: { inputTokens: 9_000_000 } } }]
   const state = foldSessionWallet(initSessionWalletState(), event, config)
-  assert.equal(state.costNanos, usd(0.15))
+  assert.equal(state.costNanoUsd, usd(0.15))
 })
 
 test('unknown rates are excluded and reported instead of guessed', () => {
@@ -158,7 +158,7 @@ test('unknown rates are excluded and reported instead of guessed', () => {
   assert.equal(out.pricedAttempts, 1)
   assert.equal(out.unpricedAttempts, 2)
   assert.deepEqual(out.unpricedModels, ['other/mystery', 'deepseek-account/brand-new-model'])
-  assert.equal(out.estimatedCostNanos, usd(0.00015))
+  assert.equal(out.estimatedCostNanoUsd, usd(0.00015))
   // Only priced attempts contribute tokens to the displayed estimate breakdown.
   assert.equal(out.uncachedInputTokens, 1000)
 })
@@ -169,7 +169,7 @@ test('zero-token unpriced attempts do not raise a misleading rate warning', () =
   const out = view(state)
   assert.equal(out.unpricedAttempts, 0)
   assert.deepEqual(out.unpricedModels, [])
-  assert.equal(out.estimatedCostNanos, 0)
+  assert.equal(out.estimatedCostNanoUsd, 0)
 })
 
 test('replacing an unpriced sample with a priced one removes the warning count', () => {
@@ -181,17 +181,17 @@ test('replacing an unpriced sample with a priced one removes the warning count',
   assert.equal(out.pricedAttempts, 1)
   assert.deepEqual(out.unpricedModels, [])
   assert.equal(out.uncachedInputTokens, 1000)
-  assert.equal(out.estimatedCostNanos, usd(0.00015))
+  assert.equal(out.estimatedCostNanoUsd, usd(0.00015))
 })
 
 test('checkpoint validators accept live state and reject malformed rows', () => {
   const definition = createSessionWalletProjection(config)
   const state = foldSessionWallet(initSessionWalletState(), messageEvent(1, 1, { inputTokens: 10 }), config)
-  assert.equal(definition.stateSchema.parse(structuredClone(state)).costNanos, state.costNanos)
-  assert.throws(() => definition.stateSchema.parse({ ...state, costNanos: -1 }), /invalid/)
+  assert.equal(definition.stateSchema.parse(structuredClone(state)).costNanoUsd, state.costNanoUsd)
+  assert.throws(() => definition.stateSchema.parse({ ...state, costNanoUsd: -1 }), /invalid/)
   assert.throws(() => definition.stateSchema.parse(null), /invalid/)
-  assert.equal(definition.wire.viewSchema.parse(definition.wire.view(state)).estimatedCostNanos, state.costNanos)
-  assert.throws(() => definition.wire.viewSchema.parse({ estimatedCostNanos: 'free' }), /invalid/)
+  assert.equal(definition.wire.viewSchema.parse(definition.wire.view(state)).estimatedCostNanoUsd, state.costNanoUsd)
+  assert.throws(() => definition.wire.viewSchema.parse({ estimatedCostNanoUsd: 'free' }), /invalid/)
   assert.equal(definition.key, 'sessionWallet')
   assert.equal(definition.wire.summary, false)
   assert.equal(definition.stateVersion, walletStateVersion(config))
@@ -249,7 +249,7 @@ test('unpriced model names are capped while every unpriced attempt stays counted
   for (let index = 0; index < total; index++) {
     state = foldSessionWallet(state, messageEvent(1, index + 1, { inputTokens: 10 }, offPeakTime, 'other', `model-${index}`), config)
   }
-  assert.equal(Object.keys(state.unpricedByModel).length, MAX_UNPRICED_MODELS)
+  assert.equal(Object.keys(state.unpricedAttemptsByLabel).length, MAX_UNPRICED_MODELS)
   assert.equal(state.unpricedOtherAttempts, overflow)
   const out = view(state)
   assert.equal(out.unpricedAttempts, total)
@@ -263,6 +263,16 @@ test('unpriced model names are capped while every unpriced attempt stays counted
   assert.equal(replaced.unpricedAttempts, total - 1)
   assert.equal(replaced.unpricedModelsTruncated, true)
   assert.throws(() => definition.stateSchema.parse({ ...state, unpricedOtherAttempts: -1 }), /invalid/)
+})
+
+test('unpriced route keys stay distinct when a provider or model id contains a slash', () => {
+  let state = initSessionWalletState()
+  state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 10 }, offPeakTime, 'a/b', 'c'), config)
+  state = foldSessionWallet(state, messageEvent(2, 1, { inputTokens: 10 }, offPeakTime, 'a', 'b/c'), config)
+  assert.equal(Object.keys(state.unpricedAttemptsByLabel).length, 2)
+  const out = view(state)
+  assert.equal(out.unpricedAttempts, 2)
+  assert.deepEqual(out.unpricedModels, ['a/b/c'])
 })
 
 test('usage events without a valid turn and step are ignored instead of corrupting the fold', () => {
@@ -326,7 +336,7 @@ test('random malformed event streams never escape the projection schemas', () =>
     definition.stateSchema.parse(state)
     definition.wire.viewSchema.parse(definition.wire.view(state))
   }
-  assert.ok(Number.isInteger(state.costNanos) && state.costNanos >= 0)
+  assert.ok(Number.isInteger(state.costNanoUsd) && state.costNanoUsd >= 0)
 })
 
 test('removing one unpriced sample drops only its model from the warning', () => {
@@ -343,17 +353,17 @@ test('removing one unpriced sample drops only its model from the warning', () =>
   out = view(state)
   assert.equal(out.unpricedAttempts, 2)
   assert.deepEqual(out.unpricedModels, ['other/model-b', 'other/model-c'])
-  assert.deepEqual(state.unpricedByModel, { 'other/model-b': 1, 'other/model-c': 1 })
+  assert.deepEqual(state.unpricedAttemptsByLabel, { 'other/model-b': 1, 'other/model-c': 1 })
 })
 
 test('identical unpriced attempts on different steps accumulate counts', () => {
   let state = initSessionWalletState()
   state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 10 }, offPeakTime, 'other', 'model-a'), config)
   state = foldSessionWallet(state, messageEvent(1, 2, { inputTokens: 20 }, offPeakTime, 'other', 'model-a'), config)
-  assert.deepEqual(state.unpricedByModel, { 'other/model-a': 2 })
+  assert.deepEqual(state.unpricedAttemptsByLabel, { 'other/model-a': 2 })
   // Replacing the second attempt removes only one occurrence.
   state = foldSessionWallet(state, messageEvent(1, 2, { inputTokens: 20 }, offPeakTime), config)
-  assert.deepEqual(state.unpricedByModel, { 'other/model-a': 1 })
+  assert.deepEqual(state.unpricedAttemptsByLabel, { 'other/model-a': 1 })
   const out = view(state)
   assert.equal(out.unpricedAttempts, 1)
   assert.deepEqual(out.unpricedModels, ['other/model-a'])
@@ -367,9 +377,9 @@ test('checkpoint validation rejects partial active samples and incomplete views'
   assert.throws(() => definition.stateSchema.parse(partialLast), /invalid/)
   assert.throws(() => definition.stateSchema.parse({ ...state, route: { provider: '', model: 'x' } }), /invalid/)
   assert.throws(() => definition.stateSchema.parse({ ...state, tokens: { uncachedInputTokens: 1 } }), /invalid/)
-  assert.throws(() => definition.stateSchema.parse({ ...state, unpricedByModel: { 'other/a': 0 } }), /invalid/)
+  assert.throws(() => definition.stateSchema.parse({ ...state, unpricedAttemptsByLabel: { 'other/a': 0 } }), /invalid/)
   assert.throws(() => definition.stateSchema.parse({ ...state, last: { ...state.last, priced: true, period: null } }), /invalid/)
-  assert.throws(() => definition.wire.viewSchema.parse({ estimatedCostNanos: 0 }), /invalid/)
+  assert.throws(() => definition.wire.viewSchema.parse({ estimatedCostNanoUsd: 0 }), /invalid/)
   assert.throws(() => definition.wire.viewSchema.parse({ ...definition.wire.view(state), unpricedAttempts: 1, unpricedModels: [] }), /invalid/)
   assert.throws(() => definition.wire.viewSchema.parse({ ...definition.wire.view(state), ratesCheckedOn: '2026-02-30' }), /invalid/)
   assert.throws(() => definition.wire.viewSchema.parse({ ...definition.wire.view(state), unpricedModelsTruncated: 'yes' }), /invalid/)

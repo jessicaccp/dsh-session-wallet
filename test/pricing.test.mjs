@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_RATES_CHECKED_ON, NANO_PER_USD, isPeakTime, normalizeWalletConfig, priceUsage, walletPricingConfigKey,
-} from '../lib/pricing.js'
+} from '../src/host/pricing.js'
 
 const config = normalizeWalletConfig()
 const usd = amount => Math.round(amount * NANO_PER_USD)
@@ -42,7 +42,7 @@ test('deepseek-flash off-peak prices every token bucket', () => {
   assert.equal(priced.period, 'offPeak')
   assert.equal(priced.model, 'deepseek-flash')
   // 0.15 uncached + 0.003 cache hit + 0.15 cache write + 0.60 output
-  assert.equal(priced.costNanos, usd(0.903))
+  assert.equal(priced.costNanoUsd, usd(0.903))
   assert.deepEqual(priced.tokens, {
     uncachedInputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 1_000_000, outputTokens: 1_000_000,
   })
@@ -55,15 +55,15 @@ test('peak and off-peak rates double as documented for both models', () => {
   const flashPeak = priceUsage(usage, 'deepseek-account', 'deepseek-flash', peak, config)
   const flashOff = priceUsage(usage, 'deepseek-official', 'deepseek-flash', offPeak, config)
   assert.equal(flashPeak.period, 'peak')
-  assert.equal(flashPeak.costNanos, usd(0.006 + 0.3 + 1.2))
-  assert.equal(flashOff.costNanos, usd(0.003 + 0.15 + 0.6))
-  assert.equal(flashOff.costNanos * 2, flashPeak.costNanos)
+  assert.equal(flashPeak.costNanoUsd, usd(0.006 + 0.3 + 1.2))
+  assert.equal(flashOff.costNanoUsd, usd(0.003 + 0.15 + 0.6))
+  assert.equal(flashOff.costNanoUsd * 2, flashPeak.costNanoUsd)
 
   const proPeak = priceUsage(usage, 'deepseek-account', 'deepseek-v4-pro', peak, config)
   const proOff = priceUsage(usage, 'deepseek-account', 'deepseek-v4-pro', offPeak, config)
-  assert.equal(proPeak.costNanos, usd(0.044 + 1.32 + 3.96))
-  assert.equal(proOff.costNanos, usd(0.022 + 0.66 + 1.98))
-  assert.equal(proOff.costNanos * 2, proPeak.costNanos)
+  assert.equal(proPeak.costNanoUsd, usd(0.044 + 1.32 + 3.96))
+  assert.equal(proOff.costNanoUsd, usd(0.022 + 0.66 + 1.98))
+  assert.equal(proOff.costNanoUsd * 2, proPeak.costNanoUsd)
 })
 
 test('retired Flash aliases bill at the Flash rate', () => {
@@ -71,7 +71,7 @@ test('retired Flash aliases bill at the Flash rate', () => {
   const usage = { inputTokens: 1234, outputTokens: 5678 }
   const reference = priceUsage(usage, 'deepseek-account', 'deepseek-flash', at, config)
   for (const alias of ['deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']) {
-    assert.deepEqual(priceUsage(usage, 'deepseek-account', alias, at, config).costNanos, reference.costNanos)
+    assert.deepEqual(priceUsage(usage, 'deepseek-account', alias, at, config).costNanoUsd, reference.costNanoUsd)
   }
 })
 
@@ -97,8 +97,8 @@ test('rate overrides merge, default off-peak to half, and null removes a model',
   assert.equal(overridden.providers.has('my-gateway'), true)
   assert.equal(isPeakTime(at, overridden), false)
   // No peak windows means the defaulted off-peak rate applies: half of (2 + 3) USD.
-  assert.equal(priceUsage({ inputTokens: 1_000_000, outputTokens: 1_000_000 }, 'my-gateway', 'my-model', at, overridden).costNanos, usd(2.5))
-  assert.equal(priceUsage({ cacheReadTokens: 1_000_000, outputTokens: 1_000_000 }, 'my-gateway', 'deepseek-v4-pro', at, overridden).costNanos, usd(0.05))
+  assert.equal(priceUsage({ inputTokens: 1_000_000, outputTokens: 1_000_000 }, 'my-gateway', 'my-model', at, overridden).costNanoUsd, usd(2.5))
+  assert.equal(priceUsage({ cacheReadTokens: 1_000_000, outputTokens: 1_000_000 }, 'my-gateway', 'deepseek-v4-pro', at, overridden).costNanoUsd, usd(0.05))
   assert.equal(priceUsage({ inputTokens: 10 }, 'deepseek-account', 'deepseek-flash', at, overridden), null)
 })
 

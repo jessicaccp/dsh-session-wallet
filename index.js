@@ -5,8 +5,8 @@
  * shipped DeepSeek account Remote; this plugin never handles credentials.
  */
 
-import { normalizeWalletConfig } from './lib/pricing.js'
-import { createSessionWalletProjection } from './lib/projection.js'
+import { normalizeWalletConfig } from './src/host/pricing.js'
+import { createSessionWalletProjection } from './src/host/projection.js'
 
 export const name = 'session-wallet'
 export const inject = ['sessionProjections']

@@ -46,7 +46,7 @@ Default peak hours are 01:00–04:00 and 06:00–10:00 UTC, Monday through Frida
 
 The value is a **local estimate**, not an official invoice. Rates are not updated automatically; the configured review date (`ratesCheckedOn`) is shown in the panel. Auxiliary calls outside the log, subagent sessions, discounts, and taxes may not be included. Spend is always shown in USD, without currency conversion.
 
-Unpriced routes are named individually up to 32 distinct models. Further routes are grouped as “other models” in the warning, while every unpriced attempt still counts toward the `≥` lower-bound indicator.
+Unpriced routes are named individually up to 32 distinct models. Further routes are grouped as “other models” in the warning, while every unpriced attempt still counts toward the `≥` lower-bound indicator. Provider and model ids are keyed separately in the warning state, so a slash inside a custom id cannot merge two distinct routes.
 
 ## Configuration
 
@@ -73,11 +73,24 @@ Changing a pricing option (`providers`, `peakWindowsUtc`, `holidays`, or `models
 
 ## Development
 
-No runtime dependencies or build step. Tests cover rates, projection and retries, config-aware checkpoint versions, stable wire views, bounded unpriced model reporting, malformed-event fuzzing, balance formatting and state derivation, the balance store's throttling/backoff/timer behavior, the responsive compact breakpoint, and the client registration/theme/manifest/security contract:
+The plugin has no runtime dependencies. Its source is layered:
+
+- `src/host/pricing.js` — pure rates, schedules and config normalization.
+- `src/host/projection.js` — durable session fold, validation, and wire view.
+- `src/shared/protocol.js` — constants shared by the host and client.
+- `src/client/` — browser modules: balance state/scheduler/transport/store, formatting and view models, locale/styles/layout, React hooks and components, and the plugin entry.
+- `index.js` is the host entry; `client.js` is a generated bundle built from `src/client` and committed. Do not edit `client.js` by hand.
+
+Development uses Node.js 24 and dev-only tooling (esbuild, TypeScript, and oxlint). Install and check:
 
 ```powershell
-npm test
+npm ci
+npm run check
 ```
+
+`npm run check` runs lint, the TypeScript checkJs pass, verifies that `client.js` matches the source, and runs the tests. After editing `src/client`, run `npm run build` first. The GitHub Actions workflow runs the same check on every push and pull request.
+
+Tests cover rates, projection and retries, config-aware checkpoint versions, stable wire views, bounded unpriced model reporting, route-key collisions, malformed-event fuzzing, balance formatting and state derivation, the balance snapshot reducer/scheduler/transport, the store's throttling/backoff/timer behavior, the responsive compact breakpoint and composer-host adapter, and the client registration/theme/manifest/security contract.
 
 ## License
 

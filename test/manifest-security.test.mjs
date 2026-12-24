@@ -15,9 +15,11 @@ test('package manifest ships every referenced entry point, locale and icon', () 
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(manifest.dsh.client.platform, 'web')
   assert.deepEqual(manifest.dependencies ?? {}, {})
-  assert.deepEqual(manifest.scripts, { test: 'node --test test/*.test.mjs' })
+  assert.equal(manifest.scripts.test, 'node --test test/*.test.mjs')
+  assert.match(manifest.scripts.build, /scripts\/build-client\.mjs/)
+  assert.match(manifest.scripts.check, /build-client\.mjs --check/)
 
-  for (const entry of ['index.js', 'client.js', 'lib/*.js', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'README.md', 'LICENSE']) {
+  for (const entry of ['index.js', 'client.js', 'src', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'README.md', 'LICENSE']) {
     assert.ok(manifest.files.includes(entry), `files is missing ${entry}`)
   }
   for (const [key, target] of Object.entries(manifest.exports)) {
@@ -42,6 +44,32 @@ test('package manifest ships every referenced entry point, locale and icon', () 
 })
 
 test('plugin code avoids ambient network, storage, credential and dynamic-code APIs', () => {
+  const sourceFiles = []
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.name.endsWith('.js') || entry.name.endsWith('.mjs')) sourceFiles.push(full)
+    }
+  }
+  walk(path.join(root, 'src'))
+
+  for (const forbidden of [
+    /dangerouslySetInnerHTML/,
+    /\binnerHTML\s*=/,
+    /\beval\s*\(/,
+    /\bnew Function\b/,
+    /\bfetch\s*\(/,
+    /XMLHttpRequest/,
+    /WebSocket/,
+    /localStorage/,
+    /sessionStorage/,
+    /document\.cookie/,
+  ]) {
+    for (const file of sourceFiles) {
+      assert.doesNotMatch(read(path.relative(root, file)), forbidden, `${path.relative(root, file)} uses a forbidden API`)
+    }
+  }
   const client = read('client.js')
   for (const forbidden of [
     /dangerouslySetInnerHTML/,
@@ -57,7 +85,7 @@ test('plugin code avoids ambient network, storage, credential and dynamic-code A
   ]) {
     assert.doesNotMatch(client, forbidden)
   }
-  for (const file of ['index.js', 'lib/pricing.js', 'lib/projection.js']) {
+  for (const file of ['index.js', 'src/host/pricing.js', 'src/host/projection.js', 'src/shared/protocol.js']) {
     const source = read(file)
     for (const forbidden of [/\bfetch\s*\(/, /node:http/, /node:https/, /node:net/, /child_process/, /\bexec\s*\(/, /\bspawn\s*\(/]) {
       assert.doesNotMatch(source, forbidden, `${file} must not reach ambient network/process APIs`)

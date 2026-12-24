@@ -5,8 +5,9 @@
  * nanoUSD), avoiding floating-point drift while folding a session.
  */
 
-export const NANO_PER_USD = 1_000_000_000
-export const DEFAULT_REFRESH_MS = 30_000
+import { DEFAULT_REFRESH_MS, NANO_PER_USD } from '../shared/protocol.js'
+
+export { DEFAULT_REFRESH_MS, NANO_PER_USD }
 export const MIN_REFRESH_MS = 5_000
 export const MAX_REFRESH_MS = 3_600_000
 export const DEFAULT_PROVIDERS = Object.freeze(['deepseek-account', 'deepseek-official'])
@@ -29,15 +30,21 @@ const TOKEN_BUCKETS = Object.freeze([
 ])
 export const TOKEN_KEYS = Object.freeze(TOKEN_BUCKETS.map(([, key]) => key))
 
+/** @typedef {Readonly<{cacheHit:number, cacheMiss:number, output:number}>} RateSet */
+/** @typedef {Readonly<{peak:RateSet, offPeak:RateSet}>} ModelRates */
+
+/** @type {ModelRates} */
 const FLASH = Object.freeze({
   peak: Object.freeze({ cacheHit: 0.006, cacheMiss: 0.3, output: 1.2 }),
   offPeak: Object.freeze({ cacheHit: 0.003, cacheMiss: 0.15, output: 0.6 }),
 })
+/** @type {ModelRates} */
 const V4_PRO = Object.freeze({
   peak: Object.freeze({ cacheHit: 0.044, cacheMiss: 1.32, output: 3.96 }),
   offPeak: Object.freeze({ cacheHit: 0.022, cacheMiss: 0.66, output: 1.98 }),
 })
 
+/** @type {Map<string, ModelRates>} */
 const BUILTIN_MODELS = new Map([
   ['deepseek-flash', FLASH],
   ['deepseek-v4-flash', FLASH],
@@ -49,6 +56,11 @@ function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * @param {unknown} rates
+ * @param {string} label
+ * @returns {RateSet}
+ */
 function normalizeRates(rates, label) {
   if (!isRecord(rates)) throw new TypeError(`${label} must be an object with cacheHit, cacheMiss and output rates`)
   const normalized = Object.fromEntries(RATE_FIELDS.map((field) => {
@@ -58,11 +70,25 @@ function normalizeRates(rates, label) {
     }
     return [field, value]
   }))
-  return Object.freeze(normalized)
+  return Object.freeze({
+    cacheHit: normalized.cacheHit,
+    cacheMiss: normalized.cacheMiss,
+    output: normalized.output,
+  })
 }
 
+/**
+ * @param {RateSet} rates
+ * @param {number} factor
+ * @returns {RateSet}
+ */
 function scaleRates(rates, factor) {
-  return Object.freeze(Object.fromEntries(RATE_FIELDS.map(field => [field, rates[field] * factor])))
+  const scaled = Object.fromEntries(RATE_FIELDS.map(field => [field, rates[field] * factor]))
+  return Object.freeze({
+    cacheHit: scaled.cacheHit,
+    cacheMiss: scaled.cacheMiss,
+    output: scaled.output,
+  })
 }
 
 function normalizeRefreshMs(value) {
@@ -225,11 +251,11 @@ export function priceUsage(usage, provider, model, timeMs, config) {
   const rates = entry[period]
   const tokens = normalizeUsage(usage)
   const cacheMissRate = rates.cacheMiss
-  const costNanos = Math.round((
+  const costNanoUsd = Math.round((
     tokens.uncachedInputTokens * cacheMissRate
     + tokens.cacheReadTokens * rates.cacheHit
     + tokens.cacheWriteTokens * cacheMissRate
     + tokens.outputTokens * rates.output
   ) * NANO_PER_TOKEN_PER_RATE_UNIT)
-  return { costNanos, period, model, tokens }
+  return { costNanoUsd, period, model, tokens }
 }

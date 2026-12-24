@@ -1,6 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { clientSource as source, loadClient as loadFactory } from './support/load-client.mjs'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { loadClient as loadFactory } from './support/load-client.mjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const readSrc = relative => readFileSync(path.join(root, 'src/client', relative), 'utf8')
+const stylesSource = readSrc('styles.js')
+const triggerSource = readSrc('wallet-trigger.js')
+const uiSource = ['wallet-trigger.js', 'wallet-panel.js', 'session-wallet.js', 'hooks.js', 'plugin.js'].map(readSrc).join('\n')
 
 test('client registers one localized entry in the composer dock', () => {
   const client = loadFactory()
@@ -58,7 +67,8 @@ test('English and Brazilian Portuguese dictionaries have the same keys', () => {
 })
 
 test('plugin styling uses theme variables rather than literal colors', () => {
-  const css = source.slice(source.indexOf('const CSS = `'), source.indexOf('`\n\n    function WalletGlyph'))
+  const cssStart = stylesSource.indexOf('export const CSS = `') + 'export const CSS = `'.length
+  const css = stylesSource.slice(cssStart, stylesSource.indexOf('\n`\n', cssStart))
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/)
   assert.doesNotMatch(css, /rgba?\(|hsla?\(/)
   for (const token of [
@@ -76,7 +86,7 @@ test('plugin styling uses theme variables rather than literal colors', () => {
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/)
   assert.match(css, /\.dsh-session-wallet-pill--compact \.dsh-wallet-label \{ display: none; \}/)
   assert.match(css, /\.dsh-session-wallet-pill--compact \.dsh-wallet-reading--spend \{ display: none; \}/)
-  assert.match(source, /className: 'dsh-wallet-reading dsh-wallet-reading--spend'/)
+  assert.match(triggerSource, /className: 'dsh-wallet-reading dsh-wallet-reading--spend'/)
   // The balance label/value pair uses the same 4px gap as the spend pair.
   assert.match(css, /\.dsh-wallet-reading \{\s*display: inline-flex;\s*align-items: center;\s*gap: 4px;/)
   assert.doesNotMatch(css, /\.dsh-wallet-reading--balance \{ gap: 1px; \}/)
@@ -93,8 +103,8 @@ test('plugin styling uses theme variables rather than literal colors', () => {
   assert.match(css, /\.dsh-wallet-value \{\s*display: inline-block;\s*text-align: right;/)
   // Both changing numbers render inside a reserved ch-width flexible slot that
   // can ellipsize when the composer is narrow.
-  assert.equal((source.match(/style: \{ flexBasis: `\$\{slotWidths\.(?:balance|spend)\}ch` \}/g) ?? []).length, 2)
-  assert.doesNotMatch(source, /style: \{ minWidth: `\$\{slotWidths\./)
+  assert.equal((triggerSource.match(/style: \{ flexBasis: `\$\{slotWidths\.(?:balance|spend)\}ch` \}/g) ?? []).length, 2)
+  assert.doesNotMatch(triggerSource, /style: \{ minWidth: `\$\{slotWidths\./)
   assert.equal((css.match(/\.dsh-wallet-title \.dsh-wallet-icon \{/g) ?? []).length, 1)
   const separator = css.slice(css.indexOf('.dsh-wallet-sep {'), css.indexOf('.dsh-wallet-stale-mark'))
   assert.match(separator, /margin: 0;/)
@@ -109,7 +119,7 @@ test('plugin styling uses theme variables rather than literal colors', () => {
   assert.match(tooltip, /font-size: 13px;/)
   assert.match(tooltip, /line-height: 20px;/)
   assert.match(tooltip, /pointer-events: none;/)
-  assert.doesNotMatch(source, /\btitle:\s*summary/)
+  assert.doesNotMatch(uiSource, /\btitle:\s*summary/)
 
   // The open panel follows the shipped statistics/token dialogs.
   const panel = css.slice(css.indexOf('.dsh-session-wallet-panel {'), css.indexOf('.dsh-wallet-section + .dsh-wallet-section'))

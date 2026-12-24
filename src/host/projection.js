@@ -17,7 +17,7 @@ import {
 
 export const PROJECTION_KEY = 'sessionWallet'
 /** Bump when the persisted state shape or its fold semantics change. */
-export const STATE_SCHEMA_VERSION = 4
+export const STATE_SCHEMA_VERSION = 5
 /** Distinct unpriced routes named in state; further routes share one counter. */
 export const MAX_UNPRICED_MODELS = 32
 /** Bound for the content-addressed wire-view cache in one projection definition. */
@@ -57,9 +57,9 @@ function isTokenTotals(value) {
 /** State for an empty session; plain JSON so the registry can checkpoint it. */
 export function initSessionWalletState() {
   return {
-    costNanos: 0,
+    costNanoUsd: 0,
     pricedAttempts: 0,
-    unpricedByModel: {},
+    unpricedAttemptsByLabel: {},
     unpricedOtherAttempts: 0,
     tokens: normalizeUsage(null),
     last: null,
@@ -117,17 +117,38 @@ function contributionOf(state, event, sample, config) {
     turn,
     step,
     priced: priced !== null,
-    costNanos: priced?.costNanos ?? 0,
+    costNanoUsd: priced?.costNanoUsd ?? 0,
     period: priced?.period ?? null,
     model: priced?.model ?? null,
-    label: priced === null && hasReportedTokens ? `${route?.provider || 'unknown'}/${route?.model || 'unknown'}` : null,
+    label: priced === null && hasReportedTokens
+      ? encodeUnpricedLabel(route?.provider || 'unknown', route?.model || 'unknown')
+      : null,
     tokens,
+  }
+}
+
+/**
+ * Encode the two route parts separately before joining them with `/`.
+ * `encodeURIComponent` escapes a literal slash inside a provider or model id,
+ * so `a/b` + `c` and `a` + `b/c` no longer share one warning key.
+ */
+function encodeUnpricedLabel(provider, model) {
+  return `${encodeURIComponent(provider)}/${encodeURIComponent(model)}`
+}
+
+function decodeUnpricedLabel(label) {
+  const separator = label.indexOf('/')
+  if (separator === -1) return label
+  try {
+    return `${decodeURIComponent(label.slice(0, separator))}/${decodeURIComponent(label.slice(separator + 1))}`
+  } catch {
+    return label
   }
 }
 
 function sameContribution(left, right) {
   return left.priced === right.priced
-    && left.costNanos === right.costNanos
+    && left.costNanoUsd === right.costNanoUsd
     && left.period === right.period
     && left.model === right.model
     && left.label === right.label
@@ -143,24 +164,24 @@ function sameContribution(left, right) {
  */
 function adjustAggregate(aggregate, contribution, direction) {
   if (contribution.priced) {
-    aggregate.costNanos += direction * contribution.costNanos
+    aggregate.costNanoUsd += direction * contribution.costNanoUsd
     aggregate.pricedAttempts += direction
     for (const key of TOKEN_KEYS) aggregate.tokens[key] += direction * contribution.tokens[key]
     return
   }
   const { label } = contribution
   if (label === null) return
-  const existing = aggregate.unpricedByModel[label]
+  const existing = aggregate.unpricedAttemptsByLabel[label]
   if (direction > 0) {
-    if (existing !== undefined) aggregate.unpricedByModel[label] = existing + 1
-    else if (Object.keys(aggregate.unpricedByModel).length < MAX_UNPRICED_MODELS) {
-      aggregate.unpricedByModel[label] = 1
+    if (existing !== undefined) aggregate.unpricedAttemptsByLabel[label] = existing + 1
+    else if (Object.keys(aggregate.unpricedAttemptsByLabel).length < MAX_UNPRICED_MODELS) {
+      aggregate.unpricedAttemptsByLabel[label] = 1
     } else aggregate.unpricedOtherAttempts += 1
     return
   }
   if (existing !== undefined) {
-    if (existing === 1) delete aggregate.unpricedByModel[label]
-    else aggregate.unpricedByModel[label] = existing - 1
+    if (existing === 1) delete aggregate.unpricedAttemptsByLabel[label]
+    else aggregate.unpricedAttemptsByLabel[label] = existing - 1
   } else if (aggregate.unpricedOtherAttempts > 0) {
     aggregate.unpricedOtherAttempts -= 1
   }
@@ -193,9 +214,9 @@ export function foldSessionWallet(state, event, config) {
   if (previous !== null && sameContribution(previous, contribution)) return state
 
   const aggregate = {
-    costNanos: state.costNanos,
+    costNanoUsd: state.costNanoUsd,
     pricedAttempts: state.pricedAttempts,
-    unpricedByModel: { ...state.unpricedByModel },
+    unpricedAttemptsByLabel: { ...state.unpricedAttemptsByLabel },
     unpricedOtherAttempts: state.unpricedOtherAttempts,
     tokens: { ...state.tokens },
   }
@@ -213,29 +234,29 @@ function validRoute(value) {
 function validContribution(value) {
   if (value === null) return true
   if (!isRecord(value) || !isNonNegativeInteger(value.turn) || !isNonNegativeInteger(value.step)
-    || typeof value.priced !== 'boolean' || !isNonNegativeInteger(value.costNanos)
+    || typeof value.priced !== 'boolean' || !isNonNegativeInteger(value.costNanoUsd)
     || !isTokenTotals(value.tokens)) {
     return false
   }
   if (value.priced) {
-    return value.costNanos >= 0 && (value.period === 'peak' || value.period === 'offPeak')
+    return value.costNanoUsd >= 0 && (value.period === 'peak' || value.period === 'offPeak')
       && typeof value.model === 'string' && value.model.length > 0 && value.label === null
   }
   const reportedTokens = sumUsageTokens(value.tokens)
-  return value.costNanos === 0 && value.period === null && value.model === null
+  return value.costNanoUsd === 0 && value.period === null && value.model === null
     && (value.label === null
       ? reportedTokens === 0
       : typeof value.label === 'string' && value.label.length > 0 && reportedTokens > 0)
 }
 
 function validState(value) {
-  if (!isRecord(value) || !isNonNegativeInteger(value.costNanos)
+  if (!isRecord(value) || !isNonNegativeInteger(value.costNanoUsd)
     || !isNonNegativeInteger(value.pricedAttempts) || !isTokenTotals(value.tokens)
-    || !isRecord(value.unpricedByModel) || !isNonNegativeInteger(value.unpricedOtherAttempts)
+    || !isRecord(value.unpricedAttemptsByLabel) || !isNonNegativeInteger(value.unpricedOtherAttempts)
     || !validContribution(value.last) || !validRoute(value.route)) {
     return false
   }
-  const entries = Object.entries(value.unpricedByModel)
+  const entries = Object.entries(value.unpricedAttemptsByLabel)
   return entries.length <= MAX_UNPRICED_MODELS && entries.every(([label, count]) => (
     label.length > 0 && isNonNegativeInteger(count) && count > 0
   ))
@@ -244,7 +265,7 @@ function validState(value) {
 function validView(value) {
   if (!isRecord(value) || !isNonNegativeInteger(value.refreshMs)
     || !isCalendarDate(value.ratesCheckedOn)
-    || !isNonNegativeInteger(value.estimatedCostNanos) || !isNonNegativeInteger(value.pricedAttempts)
+    || !isNonNegativeInteger(value.estimatedCostNanoUsd) || !isNonNegativeInteger(value.pricedAttempts)
     || !isNonNegativeInteger(value.unpricedAttempts) || !Array.isArray(value.unpricedModels)
     || typeof value.unpricedModelsTruncated !== 'boolean'
     || value.unpricedModels.some(model => typeof model !== 'string' || model.length === 0)) {
@@ -282,11 +303,12 @@ export function createSessionWalletProjection(config) {
    * wake subscribed clients. The cache is content-addressed and bounded.
    */
   function view(state) {
-    const unpricedModels = Object.keys(state.unpricedByModel)
-    const unpricedAttempts = unpricedModels.reduce((total, label) => total + state.unpricedByModel[label], 0)
+    const labels = Object.keys(state.unpricedAttemptsByLabel)
+    const unpricedModels = [...new Set(labels.map(decodeUnpricedLabel))]
+    const unpricedAttempts = labels.reduce((total, label) => total + state.unpricedAttemptsByLabel[label], 0)
       + state.unpricedOtherAttempts
     const cacheKey = JSON.stringify([
-      config.refreshMs, config.ratesCheckedOn, state.costNanos, state.pricedAttempts,
+      config.refreshMs, config.ratesCheckedOn, state.costNanoUsd, state.pricedAttempts,
       unpricedAttempts, unpricedModels, state.unpricedOtherAttempts,
       state.tokens.uncachedInputTokens, state.tokens.cacheReadTokens,
       state.tokens.cacheWriteTokens, state.tokens.outputTokens,
@@ -296,7 +318,7 @@ export function createSessionWalletProjection(config) {
     const created = Object.freeze({
       refreshMs: config.refreshMs,
       ratesCheckedOn: config.ratesCheckedOn,
-      estimatedCostNanos: state.costNanos,
+      estimatedCostNanoUsd: state.costNanoUsd,
       pricedAttempts: state.pricedAttempts,
       unpricedAttempts,
       unpricedModels: Object.freeze(unpricedModels),
