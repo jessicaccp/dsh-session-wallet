@@ -192,4 +192,50 @@ test('checkpoint validators accept live state and reject malformed rows', () => 
   assert.throws(() => definition.wire.viewSchema.parse({ estimatedCostNanos: 'free' }), /invalid/)
   assert.equal(definition.key, 'sessionWallet')
   assert.equal(definition.wire.summary, false)
+  assert.equal(definition.stateVersion, 2)
+})
+
+test('removing one unpriced sample drops only its model from the warning', () => {
+  let state = initSessionWalletState()
+  state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 1000 }, offPeakTime, 'other', 'model-b'), config)
+  state = foldSessionWallet(state, messageEvent(1, 2, { inputTokens: 1000 }, offPeakTime, 'other', 'model-a'), config)
+  state = foldSessionWallet(state, messageEvent(1, 2, { inputTokens: 1000 }, offPeakTime), config)
+  let out = view(state)
+  assert.equal(out.unpricedAttempts, 1)
+  assert.deepEqual(out.unpricedModels, ['other/model-b'])
+
+  // Adding another unpriced route must not resurrect the removed model-a.
+  state = foldSessionWallet(state, messageEvent(1, 3, { inputTokens: 1000 }, offPeakTime, 'other', 'model-c'), config)
+  out = view(state)
+  assert.equal(out.unpricedAttempts, 2)
+  assert.deepEqual(out.unpricedModels, ['other/model-b', 'other/model-c'])
+  assert.deepEqual(state.unpricedByModel, { 'other/model-b': 1, 'other/model-c': 1 })
+})
+
+test('identical unpriced attempts on different steps accumulate counts', () => {
+  let state = initSessionWalletState()
+  state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 10 }, offPeakTime, 'other', 'model-a'), config)
+  state = foldSessionWallet(state, messageEvent(1, 2, { inputTokens: 20 }, offPeakTime, 'other', 'model-a'), config)
+  assert.deepEqual(state.unpricedByModel, { 'other/model-a': 2 })
+  // Replacing the second attempt removes only one occurrence.
+  state = foldSessionWallet(state, messageEvent(1, 2, { inputTokens: 20 }, offPeakTime), config)
+  assert.deepEqual(state.unpricedByModel, { 'other/model-a': 1 })
+  const out = view(state)
+  assert.equal(out.unpricedAttempts, 1)
+  assert.deepEqual(out.unpricedModels, ['other/model-a'])
+})
+
+test('checkpoint validation rejects partial active samples and incomplete views', () => {
+  const definition = createSessionWalletProjection(config)
+  let state = initSessionWalletState()
+  state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 10 }), config)
+  const partialLast = { ...state, last: { turn: 1, step: 1, priced: false, label: 'other/model-a' } }
+  assert.throws(() => definition.stateSchema.parse(partialLast), /invalid/)
+  assert.throws(() => definition.stateSchema.parse({ ...state, route: { provider: '', model: 'x' } }), /invalid/)
+  assert.throws(() => definition.stateSchema.parse({ ...state, tokens: { uncachedInputTokens: 1 } }), /invalid/)
+  assert.throws(() => definition.stateSchema.parse({ ...state, unpricedByModel: { 'other/a': 0 } }), /invalid/)
+  assert.throws(() => definition.stateSchema.parse({ ...state, last: { ...state.last, priced: true, period: null } }), /invalid/)
+  assert.throws(() => definition.wire.viewSchema.parse({ estimatedCostNanos: 0 }), /invalid/)
+  assert.throws(() => definition.wire.viewSchema.parse({ ...definition.wire.view(state), unpricedAttempts: 1, unpricedModels: [] }), /invalid/)
+  assert.doesNotThrow(() => definition.stateSchema.parse(structuredClone(state)))
 })

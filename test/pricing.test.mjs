@@ -115,3 +115,17 @@ test('bad rate configuration fails loudly rather than pricing incorrectly', () =
   assert.throws(() => normalizeWalletConfig({ peakWindowsUtc: [[4, 1]] }), /start < end/)
   assert.throws(() => normalizeWalletConfig({ holidays: ['tomorrow'] }), /YYYY-MM-DD/)
 })
+
+test('holiday overrides must be real calendar dates', () => {
+  assert.doesNotThrow(() => normalizeWalletConfig({ holidays: ['2028-02-29'] }))
+  for (const invalid of ['2026-02-30', '2026-13-01', '2026-00-10', '2026-04-31']) {
+    assert.throws(() => normalizeWalletConfig({ holidays: [invalid] }), /valid YYYY-MM-DD dates/)
+  }
+})
+
+test('invalid settlement timestamps stay unpriced instead of silently using off-peak', () => {
+  const usage = { inputTokens: 1_000_000, outputTokens: 1_000_000 }
+  for (const invalid of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, '2026-12-23T22:00:00.000Z']) {
+    assert.equal(priceUsage(usage, 'deepseek-account', 'deepseek-flash', invalid, config), null)
+  }
+})
