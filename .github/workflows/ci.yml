@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,8 +11,14 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Checkout's default one-commit fetch asks for the trigger SHA by
+          # object id, which can briefly miss right after a push. Fetching the
+          # branch history resolves the same run from refs instead.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
