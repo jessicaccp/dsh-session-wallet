@@ -175,10 +175,13 @@ window.__ModuleLoader__.load({
   display: inline-block;
   text-align: right;
   min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.dsh-wallet-label { flex: none; }
 .dsh-wallet-sep {
+  flex: none;
   color: var(--dsw-alias-separator-primary);
   margin: 0;
 }
@@ -1025,7 +1028,7 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dsh-wallet-label' }, t('balance.label')),
         h('span', {
           className: 'dsh-wallet-value',
-          style: { minWidth: `${slotWidths.balance}ch` },
+          style: { flexBasis: `${slotWidths.balance}ch` },
         }, balanceView.shown),
         balanceView.stale && h(StaleGlyph, { className: 'dsh-wallet-stale-mark' }),
       ),
@@ -1034,7 +1037,7 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dsh-wallet-label' }, t('spend.label')),
         h('span', {
           className: 'dsh-wallet-value',
-          style: { minWidth: `${slotWidths.spend}ch` },
+          style: { flexBasis: `${slotWidths.spend}ch` },
         }, spendView.shown),
       ))
     }
