@@ -72,9 +72,10 @@ export function createBalanceStore(ctx, options = {}) {
 
   function request(account, manual) {
     // getBalance is a direct account Remote operation and exposes no
-    // AbortSignal (only its streams do). Disposal therefore ignores a late
-    // response instead of cancelling the HTTP request; at most one is in
-    // flight and no plugin resource stays referenced after it settles.
+    // AbortSignal (only its streams do). A timed-out or disposed read ignores
+    // late responses instead of cancelling the HTTP request. Only one logical
+    // attempt is tracked at a time; an abandoned call may still finish in the
+    // background, and its late result is ignored.
     if (manual) commit(reduceBalanceSnapshot(state, { type: 'refreshing' }))
     lastAttemptAt = now()
     const metadata = balanceMetadata(ctx)
