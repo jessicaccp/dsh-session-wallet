@@ -164,7 +164,6 @@ window.__ModuleLoader__.load({
   gap: 4px;
   min-width: 0;
 }
-.dsh-wallet-reading--balance { gap: 1px; }
 .dsh-wallet-label,
 .dsh-wallet-value {
   color: inherit;

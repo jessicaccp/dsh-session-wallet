@@ -76,6 +76,9 @@ test('plugin styling uses theme variables rather than literal colors', () => {
   assert.match(css, /\.dsh-session-wallet-pill--compact \.dsh-wallet-label \{ display: none; \}/)
   assert.match(css, /\.dsh-session-wallet-pill--compact \.dsh-wallet-reading--spend \{ display: none; \}/)
   assert.match(source, /className: 'dsh-wallet-reading dsh-wallet-reading--spend'/)
+  // The balance label/value pair uses the same 4px gap as the spend pair.
+  assert.match(css, /\.dsh-wallet-reading \{\s*display: inline-flex;\s*align-items: center;\s*gap: 4px;/)
+  assert.doesNotMatch(css, /\.dsh-wallet-reading--balance \{ gap: 1px; \}/)
 
   // The resting reading matches the shipped composer statistics: no border,
   // no surface, inherited tertiary text/icon, compact pill reset and no chevron.
