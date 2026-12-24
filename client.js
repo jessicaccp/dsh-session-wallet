@@ -506,6 +506,10 @@ window.__ModuleLoader__.load({
       if (!Array.isArray(wallets)) return []
       return wallets.flatMap((wallet) => {
         if (!wallet || !SUPPORTED_CURRENCIES.has(wallet.currency)) return []
+        // The account contract sends decimal strings (scientific notation is
+        // allowed). Reject null, booleans and empty strings instead of coercing
+        // them to a misleading zero balance.
+        if (typeof wallet.balance !== 'string' || wallet.balance.trim() === '') return []
         const amount = Number(wallet.balance)
         return Number.isFinite(amount) ? [{ currency: wallet.currency, amount }] : []
       })

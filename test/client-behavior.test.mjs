@@ -395,3 +395,135 @@ test('balance metadata uses the DSH client version injected at runtime', async (
   assert.equal(seen.version, '9.9.9-test')
   store.dispose()
 })
+
+test('wallet normalization rejects empty or non-string balances and keeps decimal notation', () => {
+  const normalized = normalizeWallets([
+    { currency: 'USD', balance: '' },
+    { currency: 'USD', balance: '   ' },
+    { currency: 'USD', balance: null },
+    { currency: 'USD', balance: true },
+    { currency: 'USD', balance: {} },
+    { currency: 'USD', balance: '0E-16' },
+    { currency: 'USD', balance: '1e2' },
+    { currency: 'USD', balance: 'NaN' },
+    { currency: 'usd', balance: '1' },
+  ])
+  assert.deepEqual(structuredClone(normalized), [
+    { currency: 'USD', amount: 0 }, { currency: 'USD', amount: 100 },
+  ])
+})
+
+test('balance view distinguishes failed, loading and unsupported states', () => {
+  const base = { topUpWallets: [], bonusWallets: [], updatedAt: 0, refreshing: false }
+  const network = deriveBalanceView({ ...base, status: 'failed', error: 'network' }, keyTranslate, 'en')
+  assert.equal(network.shown, '—')
+  assert.equal(network.statusTone, 'error')
+  assert.equal(network.statusMessage, 'balance.failed')
+  assert.equal(network.ariaValue, 'balance.failedShort')
+  assert.equal(network.timeLabel, null)
+
+  const retrying = deriveBalanceView({ ...base, status: 'failed', error: 'network', refreshing: true }, keyTranslate, 'en')
+  assert.equal(retrying.shown, '…')
+  assert.equal(retrying.known, false)
+
+  const unsupported = deriveBalanceView({ ...base, status: 'failed', error: 'unsupported' }, keyTranslate, 'pt')
+  assert.equal(unsupported.statusTone, 'warn')
+  assert.equal(unsupported.statusMessage, 'balance.unsupported')
+  assert.equal(unsupported.ariaValue, 'balance.unsupportedShort')
+
+  const staleUnsupported = deriveBalanceView({
+    ...base, status: 'stale', error: 'unsupported', updatedAt: timestamp,
+    topUpWallets: [{ currency: 'USD', amount: 3 }],
+  }, keyTranslate, 'en')
+  assert.equal(staleUnsupported.stale, true)
+  assert.equal(staleUnsupported.statusMessage, 'balance.unsupported')
+  assert.equal(staleUnsupported.shown, '$3.00')
+})
+
+test('balance store rejects malformed or logical failure responses without throwing', async () => {
+  const clock = manualClock()
+  let reply = { ok: false }
+  const store = createBalanceStore(storeContext(async () => reply), clock.options)
+
+  await store.autoRefresh()
+  assert.equal(store.getSnapshot().status, 'failed')
+  assert.equal(store.getSnapshot().error, 'remote')
+
+  clock.now += 30_000
+  reply = { ok: true, value: { status: 'ready', value: null, bonusWallets: null } }
+  await store.autoRefresh()
+  assert.equal(store.getSnapshot().status, 'empty')
+
+  clock.now += 30_000
+  reply = { ok: true, value: { status: 'failed' } }
+  await store.autoRefresh()
+  assert.equal(store.getSnapshot().error, 'balance')
+
+  clock.now += 30_000
+  reply = { ok: true, value: undefined }
+  await store.autoRefresh()
+  assert.equal(store.getSnapshot().status, 'failed')
+  assert.equal(store.getSnapshot().error, 'network')
+  store.dispose()
+})
+
+test('manual refresh bypasses automatic backoff and a success resets it', async () => {
+  const clock = manualClock()
+  let calls = 0
+  let failing = true
+  const store = createBalanceStore(storeContext(async () => {
+    calls++
+    if (failing) throw new Error('offline')
+    return readyBalance
+  }), clock.options)
+
+  await store.autoRefresh()
+  assert.equal(calls, 1)
+  assert.equal(store.getSnapshot().error, 'network')
+  clock.now += 1_000
+  await store.refresh()
+  assert.equal(calls, 2)
+  failing = false
+  clock.now += 1_000
+  await store.refresh()
+  assert.equal(calls, 3)
+  assert.equal(store.getSnapshot().status, 'ready')
+  clock.now += 5_000
+  await store.autoRefresh()
+  assert.equal(calls, 4)
+  store.dispose()
+})
+
+test('manual refresh joins an in-flight automatic read without another request', async () => {
+  const clock = manualClock()
+  let calls = 0
+  let resolve
+  const pending = new Promise(done => { resolve = done })
+  const store = createBalanceStore(storeContext(() => { calls++; return pending }), clock.options)
+  let notifications = 0
+  store.subscribe(() => { notifications++ })
+
+  const automatic = store.autoRefresh()
+  assert.equal(calls, 1)
+  assert.equal(notifications, 0)
+  const manual = store.refresh()
+  assert.equal(manual, automatic)
+  assert.equal(store.getSnapshot().refreshing, true)
+  assert.equal(notifications, 1)
+  resolve({ ok: true, value: null })
+  await Promise.all([automatic, manual])
+  assert.equal(calls, 1)
+  assert.equal(store.getSnapshot().refreshing, false)
+  assert.equal(store.getSnapshot().status, 'signedOut')
+  assert.equal(notifications, 2)
+  store.dispose()
+})
+
+test('disposing the balance store clears its shared periodic timer', () => {
+  const clock = manualClock()
+  const store = createBalanceStore(storeContext(async () => ({ ok: true, value: null })), clock.options)
+  store.watch(30_000, () => true)
+  assert.equal(clock.timers.size, 1)
+  store.dispose()
+  assert.equal(clock.timers.size, 0)
+})

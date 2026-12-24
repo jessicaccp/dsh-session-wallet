@@ -2,7 +2,7 @@
 
 A **DeepSeek Harness** plugin that shows your DeepSeek account balance and the current session's estimated spend below the composer.
 
-Requires Harness `^0.3.0-rc.5` (Web or Desktop) and a connected DeepSeek account to display the balance.
+Requires Harness `^0.3.0-rc.5` (Web or Desktop) and the shipped DeepSeek account client service enabled. The client half injects that service, so disabling it prevents the wallet from mounting. Being signed out is supported: the balance shows a sign-in message while the session spend estimate keeps working.
 
 ## Installation
 

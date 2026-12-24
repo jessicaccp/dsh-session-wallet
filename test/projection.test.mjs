@@ -265,6 +265,70 @@ test('unpriced model names are capped while every unpriced attempt stays counted
   assert.throws(() => definition.stateSchema.parse({ ...state, unpricedOtherAttempts: -1 }), /invalid/)
 })
 
+test('usage events without a valid turn and step are ignored instead of corrupting the fold', () => {
+  const initial = initSessionWalletState()
+  const badEvents = [
+    {
+      type: 'assistant/message', time: offPeakTime,
+      data: { usage: { inputTokens: 10 }, message: { source: { provider: 'deepseek-account', model: 'deepseek-flash' } }, stream: [] },
+    },
+    {
+      type: 'assistant/message', time: offPeakTime,
+      data: { turn: -1, step: 0, usage: { inputTokens: 10 }, message: { source: { provider: 'deepseek-account', model: 'deepseek-flash' } }, stream: [] },
+    },
+    {
+      type: 'assistant/attempt', time: offPeakTime,
+      data: { turn: 0, step: 1.5, stream: [{ type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 10 } } }] },
+    },
+  ]
+  for (const event of badEvents) assert.equal(foldSessionWallet(initial, event, config), initial)
+})
+
+test('random malformed event streams never escape the projection schemas', () => {
+  let seed = 123456789
+  const random = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0
+    return seed / 2 ** 32
+  }
+  const pick = values => values[Math.floor(random() * values.length)]
+  const counts = [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, -1, 0, 1, 1.5, 1e9, Number.MAX_SAFE_INTEGER, 1e300]
+  const routes = ['deepseek-account', 'deepseek-official', 'other', undefined, null, '']
+  const models = ['deepseek-flash', 'deepseek-v4-pro', 'unknown-model', undefined, null, '']
+  const definition = createSessionWalletProjection(config)
+  let state = initSessionWalletState()
+  for (let index = 0; index < 2_000; index++) {
+    const type = pick(['assistant/message', 'assistant/attempt', 'request/header', 'llm/retry-started', 'turn/start', 'tool/result'])
+    const usage = {
+      inputTokens: pick(counts), cacheReadTokens: pick(counts),
+      cacheWriteTokens: pick(counts), outputTokens: pick(counts),
+    }
+    const data = {
+      turn: pick([0, 1, 2, undefined, null, -1, 1.5]),
+      step: pick([0, 1, undefined, null, -1, 1.5]),
+    }
+    if (type === 'assistant/message') {
+      data.usage = random() < 0.2 ? pick([null, undefined, 'x', []]) : usage
+      data.message = { source: random() < 0.1 ? undefined : { provider: pick(routes), model: pick(models) } }
+      data.stream = random() < 0.3 ? [{ type: 'chunk', chunk: { type: 'usage', usage } }] : []
+    }
+    if (type === 'assistant/attempt') {
+      data.stream = random() < 0.3 ? pick([null, undefined, 'x']) : [{ type: 'chunk', chunk: { type: 'usage', usage } }]
+    }
+    if (type === 'request/header') {
+      data.header = random() < 0.2 ? undefined : { config: { provider: pick(routes), model: pick(models) } }
+    }
+    const event = {
+      type,
+      time: pick([offPeakTime, undefined, null, Number.NaN, 'x']),
+      data: random() < 0.1 ? undefined : data,
+    }
+    state = foldSessionWallet(state, event, config)
+    definition.stateSchema.parse(state)
+    definition.wire.viewSchema.parse(definition.wire.view(state))
+  }
+  assert.ok(Number.isInteger(state.costNanos) && state.costNanos >= 0)
+})
+
 test('removing one unpriced sample drops only its model from the warning', () => {
   let state = initSessionWalletState()
   state = foldSessionWallet(state, messageEvent(1, 1, { inputTokens: 1000 }, offPeakTime, 'other', 'model-b'), config)
@@ -307,5 +371,8 @@ test('checkpoint validation rejects partial active samples and incomplete views'
   assert.throws(() => definition.stateSchema.parse({ ...state, last: { ...state.last, priced: true, period: null } }), /invalid/)
   assert.throws(() => definition.wire.viewSchema.parse({ estimatedCostNanos: 0 }), /invalid/)
   assert.throws(() => definition.wire.viewSchema.parse({ ...definition.wire.view(state), unpricedAttempts: 1, unpricedModels: [] }), /invalid/)
+  assert.throws(() => definition.wire.viewSchema.parse({ ...definition.wire.view(state), ratesCheckedOn: '2026-02-30' }), /invalid/)
+  assert.throws(() => definition.wire.viewSchema.parse({ ...definition.wire.view(state), unpricedModelsTruncated: 'yes' }), /invalid/)
+  assert.throws(() => definition.stateSchema.parse({ ...state, unpricedOtherAttempts: undefined }), /invalid/)
   assert.doesNotThrow(() => definition.stateSchema.parse(structuredClone(state)))
 })
