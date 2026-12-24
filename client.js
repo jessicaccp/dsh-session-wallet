@@ -180,6 +180,9 @@ window.__ModuleLoader__.load({
   text-overflow: ellipsis;
 }
 .dsh-wallet-label { flex: none; }
+.dsh-session-wallet-pill--compact { flex: 0 0 auto; min-width: 0; }
+.dsh-session-wallet-pill--compact .dsh-wallet-label { display: none; }
+.dsh-session-wallet-pill--compact .dsh-wallet-reading--spend { display: none; }
 .dsh-wallet-sep {
   flex: none;
   color: var(--dsw-alias-separator-primary);
@@ -875,6 +878,38 @@ window.__ModuleLoader__.load({
       return isEnglishLocale(tag) ? { balance: 6, spend: 8 } : { balance: 8, spend: 10 }
     }
 
+    const COMPACT_WALLET_MAX_HOST_WIDTH = 620
+
+    /**
+     * The dock shares its width with the native readings and the ContextMeter.
+     * A viewport media query is not enough: opening the right sidebar shrinks
+     * the conversation while the window stays wide. Watch the composer host
+     * (the dock's parent) and switch to a compact reading (just the balance
+     * value) before the two readings have to compete for the same space. If
+     * even that is too wide, the value itself ellipsizes.
+     */
+    function isCompactWallet(hostWidth) {
+      return hostWidth < COMPACT_WALLET_MAX_HOST_WIDTH
+    }
+
+    function useCompactWallet(triggerRef) {
+      const [compact, setCompact] = useState(false)
+      useLayoutEffect(() => {
+        const dock = triggerRef.current?.closest('[data-composer-dock]') ?? triggerRef.current?.parentElement
+        if (!dock || typeof ResizeObserver !== 'function') return undefined
+        const host = dock.parentElement ?? dock
+        const update = (width) => setCompact(isCompactWallet(width))
+        update(host.getBoundingClientRect().width)
+        const observer = new ResizeObserver((entries) => {
+          const entry = entries[entries.length - 1]
+          if (entry !== undefined) update(entry.contentRect.width)
+        })
+        observer.observe(host)
+        return () => { observer.disconnect() }
+      }, [triggerRef])
+      return compact
+    }
+
     function useStableSlots(balanceWidth, spendWidth, tag) {
       const floors = slotFloors(tag)
       // Seed with the first reading so mounting does not need a second render
@@ -1006,12 +1041,12 @@ window.__ModuleLoader__.load({
     }
 
     function WalletTrigger({
-      triggerRef, panelId, open, summary, t, balanceView, spendView, slotWidths, tooltip, onActivate,
+      triggerRef, panelId, open, summary, t, balanceView, spendView, slotWidths, tooltip, compact, onActivate,
     }) {
       return h('button', {
         type: 'button',
         ref: triggerRef,
-        className: 'dsh-session-wallet-pill',
+        className: `dsh-session-wallet-pill${compact ? ' dsh-session-wallet-pill--compact' : ''}`,
         'data-session-wallet': '',
         'aria-haspopup': 'dialog',
         'aria-expanded': open,
@@ -1032,8 +1067,8 @@ window.__ModuleLoader__.load({
         }, balanceView.shown),
         balanceView.stale && h(StaleGlyph, { className: 'dsh-wallet-stale-mark' }),
       ),
-      h('span', { className: 'dsh-wallet-sep', 'aria-hidden': true }, '·'),
-      h('span', { className: 'dsh-wallet-reading' },
+      h('span', { className: 'dsh-wallet-reading dsh-wallet-reading--spend' },
+        h('span', { className: 'dsh-wallet-sep', 'aria-hidden': true }, '·'),
         h('span', { className: 'dsh-wallet-label' }, t('spend.label')),
         h('span', {
           className: 'dsh-wallet-value',
@@ -1163,6 +1198,7 @@ window.__ModuleLoader__.load({
         tag,
       )
       const tooltip = useWalletTooltip({ open, triggerRef, t })
+      const compact = useCompactWallet(triggerRef)
       const canRefresh = balance.error !== 'unsupported'
       const currencyNote = balanceView.known && spendView.known
         && balanceView.currencies.some(currency => currency !== 'USD')
@@ -1260,6 +1296,7 @@ window.__ModuleLoader__.load({
           spendView,
           slotWidths,
           tooltip,
+          compact,
           onActivate: () => setOpen(value => !value),
         }),
         tooltip.tooltip,
@@ -1288,6 +1325,7 @@ window.__ModuleLoader__.load({
         deriveSpendView,
         formatEstimatedUsd,
         formatWalletList,
+        isCompactWallet,
         normalizeWallets,
         slotFloors,
       }),

@@ -73,6 +73,9 @@ test('plugin styling uses theme variables rather than literal colors', () => {
   }
   assert.match(css, /@media \(max-width: 820px\)/)
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/)
+  assert.match(css, /\.dsh-session-wallet-pill--compact \.dsh-wallet-label \{ display: none; \}/)
+  assert.match(css, /\.dsh-session-wallet-pill--compact \.dsh-wallet-reading--spend \{ display: none; \}/)
+  assert.match(source, /className: 'dsh-wallet-reading dsh-wallet-reading--spend'/)
 
   // The resting reading matches the shipped composer statistics: no border,
   // no surface, inherited tertiary text/icon, compact pill reset and no chevron.

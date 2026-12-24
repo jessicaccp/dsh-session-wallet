@@ -5,7 +5,7 @@ import { loadClient } from './support/load-client.mjs'
 const client = loadClient()
 const {
   createBalanceStore, deriveBalanceView, deriveSpendView, formatEstimatedUsd,
-  formatWalletList, normalizeWallets, slotFloors,
+  formatWalletList, isCompactWallet, normalizeWallets, slotFloors,
 } = client.__test
 
 const keyTranslate = key => key
@@ -51,6 +51,15 @@ test('slot reserves match the formatted prefix width of each locale', () => {
   assert.deepEqual(structuredClone(slotFloors('en')), { balance: 6, spend: 8 })
   assert.deepEqual(structuredClone(slotFloors('pt-BR')), { balance: 8, spend: 10 })
   assert.deepEqual(structuredClone(slotFloors('es-ES')), { balance: 8, spend: 10 })
+})
+
+test('the compact wallet breakpoint covers narrow docks while leaving the full dock untouched', () => {
+  // Measured in the DSH desktop window: the composer host is 1601px with the
+  // sidebar closed and 361px with it open; 620px sits between the two layouts.
+  assert.equal(isCompactWallet(759), false)
+  assert.equal(isCompactWallet(361), true)
+  assert.equal(isCompactWallet(620), false)
+  assert.equal(isCompactWallet(619), true)
 })
 
 test('balance view derives all visible and accessible states', () => {

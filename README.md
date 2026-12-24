@@ -27,7 +27,7 @@ Click the reading to open a panel with **Account balance**, **Session spend**, a
 
 Balance is read when the session opens, when a run starts or finishes, when the window regains focus or becomes visible, at most every 30 seconds while the page is visible, and manually. Automatic triggers share a 5-second minimum gap, and failed network reads back off exponentially up to 5 minutes. Unsupported balance lookups are not retried automatically. If a refresh fails, the last known value stays visible with an outdated warning.
 
-Numbers use tabular figures and reserved widths so the bar does not shift during use. A slot only grows if a value exceeds the widest one already displayed.
+Numbers use tabular figures and reserved widths so the bar does not shift during normal use. When the dock becomes narrow (for example while the right sidebar is open), the reading switches to the balance value only and ellipsizes that value if needed; open the panel for spend and the full breakdown.
 
 ## Calculation
 
