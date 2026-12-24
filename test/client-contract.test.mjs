@@ -53,7 +53,8 @@ test('English and Brazilian Portuguese dictionaries have the same keys', () => {
   assert.match(dictionaries.pt['balance.unsupported'], /não oferece a consulta de saldo/i)
   assert.equal(dictionaries.pt['spend.moreModels'], 'outros modelos')
   assert.match(dictionaries.en['spend.ratesChecked'], /\{date\}/)
-  assert.match(dictionaries.pt['spend.note'], /subagentes/i)
+  assert.match(dictionaries.pt['spend.ratesChecked'], /subagentes\/auxiliares/i)
+  assert.ok(dictionaries.pt['spend.note'].length < 60)
 })
 
 test('plugin styling uses theme variables rather than literal colors', () => {
