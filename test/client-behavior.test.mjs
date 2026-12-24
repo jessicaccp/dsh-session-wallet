@@ -198,3 +198,178 @@ test('disposing the balance store suppresses late responses and listeners', asyn
   assert.equal(notifications, 1)
   assert.equal(store.getSnapshot().status, 'idle')
 })
+
+function manualClock(start = 1_000_000) {
+  const clock = {
+    now: start,
+    timers: new Map(),
+    nextId: 0,
+    options: null,
+  }
+  clock.options = {
+    now: () => clock.now,
+    setTimeout(callback, delay) {
+      const id = ++clock.nextId
+      clock.timers.set(id, { callback, delay })
+      return id
+    },
+    clearTimeout(id) { clock.timers.delete(id) },
+  }
+  return clock
+}
+
+const readyBalance = {
+  ok: true,
+  value: { status: 'ready', value: [{ currency: 'USD', balance: '1' }], bonusWallets: [] },
+}
+
+test('automatic balance reads are throttled, stay quiet, and manual reads bypass the throttle', async () => {
+  const clock = manualClock()
+  let calls = 0
+  let notifications = 0
+  const store = createBalanceStore(storeContext(async () => {
+    calls++
+    return readyBalance
+  }), clock.options)
+  store.subscribe(() => { notifications++ })
+
+  await store.autoRefresh()
+  assert.equal(calls, 1)
+  assert.equal(notifications, 1)
+  assert.equal(store.getSnapshot().status, 'ready')
+
+  await store.autoRefresh()
+  assert.equal(calls, 1)
+  clock.now += 4_999
+  await store.autoRefresh()
+  assert.equal(calls, 1)
+  clock.now += 1
+  await store.autoRefresh()
+  assert.equal(calls, 2)
+
+  await store.refresh()
+  assert.equal(calls, 3)
+  assert.equal(store.getSnapshot().refreshing, false)
+  clock.now += 4_999
+  await store.autoRefresh()
+  assert.equal(calls, 3)
+  clock.now += 1
+  await store.autoRefresh()
+  assert.equal(calls, 4)
+  store.dispose()
+})
+
+test('failed automatic reads back off exponentially and a success resets the backoff', async () => {
+  const clock = manualClock()
+  let calls = 0
+  let failing = true
+  const store = createBalanceStore(storeContext(async () => {
+    calls++
+    if (failing) throw new Error('offline')
+    return readyBalance
+  }), clock.options)
+
+  await store.autoRefresh()
+  assert.equal(calls, 1)
+  assert.equal(store.getSnapshot().error, 'network')
+
+  clock.now += 5_000
+  await store.autoRefresh()
+  assert.equal(calls, 1)
+  clock.now += 25_000
+  await store.autoRefresh()
+  assert.equal(calls, 2)
+  assert.equal(store.getSnapshot().error, 'network')
+
+  clock.now += 30_000
+  await store.autoRefresh()
+  assert.equal(calls, 2)
+  clock.now += 30_000
+  await store.autoRefresh()
+  assert.equal(calls, 3)
+  assert.equal(store.getSnapshot().error, 'network')
+
+  failing = false
+  clock.now += 120_000
+  await store.autoRefresh()
+  assert.equal(calls, 4)
+  assert.equal(store.getSnapshot().status, 'ready')
+
+  clock.now += 4_999
+  await store.autoRefresh()
+  assert.equal(calls, 4)
+  clock.now += 1
+  await store.autoRefresh()
+  assert.equal(calls, 5)
+  store.dispose()
+})
+
+test('automatic reads stop retrying an unsupported lookup and unchanged results do not notify', async () => {
+  const clock = manualClock()
+  let remoteGets = 0
+  const unsupported = createBalanceStore({
+    get() { remoteGets++; return undefined },
+    locale: { getSnapshot: () => ({ active: 'en' }) },
+  }, clock.options)
+  await unsupported.autoRefresh()
+  assert.equal(unsupported.getSnapshot().error, 'unsupported')
+  await unsupported.autoRefresh()
+  assert.equal(remoteGets, 1)
+  await unsupported.refresh()
+  assert.equal(remoteGets, 2)
+  unsupported.dispose()
+
+  let notifications = 0
+  const signedOut = createBalanceStore(storeContext(async () => ({ ok: true, value: null })), clock.options)
+  signedOut.subscribe(() => { notifications++ })
+  await signedOut.refresh()
+  assert.equal(notifications, 2)
+  const snapshot = signedOut.getSnapshot()
+  clock.now += 5_000
+  await signedOut.autoRefresh()
+  assert.equal(notifications, 2)
+  assert.equal(signedOut.getSnapshot(), snapshot)
+  assert.equal(snapshot.status, 'signedOut')
+  signedOut.dispose()
+})
+
+test('mounted wallets share one visible-only periodic timer', async () => {
+  const clock = manualClock()
+  let calls = 0
+  const store = createBalanceStore(storeContext(async () => {
+    calls++
+    return { ok: true, value: null }
+  }), clock.options)
+  let visible = true
+  const stopA = store.watch(30_000, () => visible)
+  const stopB = store.watch(30_000, () => visible)
+  assert.equal(clock.timers.size, 1)
+  assert.equal([...clock.timers.values()][0].delay, 30_000)
+
+  async function tick() {
+    const [id, timer] = clock.timers.entries().next().value
+    clock.timers.delete(id)
+    timer.callback()
+    await new Promise(resolve => setImmediate(resolve))
+  }
+
+  await tick()
+  assert.equal(calls, 1)
+  assert.equal(clock.timers.size, 1)
+  clock.now += 30_000
+  visible = false
+  await tick()
+  assert.equal(calls, 1)
+  visible = true
+  clock.now += 30_000
+  await tick()
+  assert.equal(calls, 2)
+
+  const stopZero = store.watch(0, () => true)
+  assert.equal(clock.timers.size, 1)
+  stopA()
+  stopB()
+  assert.equal(clock.timers.size, 0)
+  stopZero()
+  store.dispose()
+})

@@ -25,7 +25,7 @@ The reading appears alongside the native statistics:
 
 Click the reading to open a panel with **Account balance**, **Session spend**, and **Tokens in estimate**. It shows the last refresh time, offers **Refresh**, and warns about unpriced models or different currencies. `Esc` or clicking outside closes it.
 
-Balance is read when the session opens, when a run starts or finishes, when the window regains focus, every 30 seconds, and manually. If a refresh fails, the last known value stays visible with an outdated warning.
+Balance is read when the session opens, when a run starts or finishes, when the window regains focus or becomes visible, at most every 30 seconds while the page is visible, and manually. Automatic triggers share a 5-second minimum gap, and failed network reads back off exponentially up to 5 minutes. Unsupported balance lookups are not retried automatically. If a refresh fails, the last known value stays visible with an outdated warning.
 
 Numbers use tabular figures and reserved widths so the bar does not shift during use. A slot only grows if a value exceeds the widest one already displayed.
 
@@ -64,9 +64,11 @@ Defaults work without changes. To adjust rates, schedules, or refresh interval, 
         offPeak: { cacheHit: 0.003, cacheMiss: 0.15, output: 0.6 }
 ```
 
+Changing a pricing option (`providers`, `peakWindowsUtc`, `holidays`, or `models`) also invalidates the cached spend state automatically, so sessions are recomputed with the new rates instead of keeping costs from the previous configuration. `refreshMs` changes the polling cadence only and does not invalidate cached costs.
+
 ## Development
 
-No runtime dependencies or build step. Tests cover rates, projection and retries, balance formatting and state derivation, the balance store, and the client registration/theme contract:
+No runtime dependencies or build step. Tests cover rates, projection and retries, config-aware checkpoint versions, balance formatting and state derivation, the balance store's throttling/backoff/timer behavior, and the client registration/theme contract:
 
 ```powershell
 npm test

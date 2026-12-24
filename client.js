@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const { createPortal } = require('react-dom')
     const h = React.createElement
     const {
-      useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore,
+      useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
     } = React
 
     const NS = 'sessionWallet'
@@ -19,6 +19,8 @@ window.__ModuleLoader__.load({
     const OVERLAY_GAP = 8
     const PANEL_WIDTH = 348
     const TOOLTIP_HOVER_DELAY_MS = 200
+    const AUTO_REFRESH_MIN_GAP_MS = 5_000
+    const MAX_NETWORK_BACKOFF_MS = 5 * 60_000
     const CLIENT_VERSION = (typeof process !== 'undefined' && process.env && process.env.DSH_CLIENT_VERSION) || '0.3.0-rc.5'
 
     const DICTS = {
@@ -425,28 +427,47 @@ window.__ModuleLoader__.load({
       return tag.toLowerCase().startsWith('en')
     }
 
-    function numberText(value, minimumFractionDigits, maximumFractionDigits, tag) {
-      try {
-        return new Intl.NumberFormat(tag, { minimumFractionDigits, maximumFractionDigits }).format(value)
-      } catch {
-        return Number(value).toFixed(maximumFractionDigits)
+    const numberFormatCache = new Map()
+    const dateTimeFormatCache = new Map()
+
+    function cachedIntlFormat(cache, key, create) {
+      if (!cache.has(key)) {
+        try {
+          cache.set(key, create())
+        } catch {
+          cache.set(key, null)
+        }
       }
+      return cache.get(key)
+    }
+
+    function numberFormatter(tag, minimumFractionDigits, maximumFractionDigits) {
+      return cachedIntlFormat(
+        numberFormatCache,
+        `${tag}\u0000${minimumFractionDigits}\u0000${maximumFractionDigits}`,
+        () => new Intl.NumberFormat(tag, { minimumFractionDigits, maximumFractionDigits }),
+      )
+    }
+
+    function numberText(value, minimumFractionDigits, maximumFractionDigits, tag) {
+      const formatter = numberFormatter(tag, minimumFractionDigits, maximumFractionDigits)
+      return formatter === null ? Number(value).toFixed(maximumFractionDigits) : formatter.format(value)
     }
 
     function integerText(value, tag) {
-      try {
-        return new Intl.NumberFormat(tag, { maximumFractionDigits: 0 }).format(value)
-      } catch {
-        return String(value)
-      }
+      const formatter = numberFormatter(tag, 0, 0)
+      return formatter === null ? String(value) : formatter.format(value)
     }
 
     function timeText(timestamp, tag) {
-      try {
-        return new Intl.DateTimeFormat(tag, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(timestamp))
-      } catch {
-        return new Date(timestamp).toLocaleTimeString()
-      }
+      const formatter = cachedIntlFormat(
+        dateTimeFormatCache,
+        tag,
+        () => new Intl.DateTimeFormat(tag, { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      )
+      return formatter === null
+        ? new Date(timestamp).toLocaleTimeString()
+        : formatter.format(new Date(timestamp))
     }
 
     function formatWalletAmount(currency, value, tag) {
@@ -492,7 +513,11 @@ window.__ModuleLoader__.load({
       return symbol + numberText(safe, COST_FRACTION_DIGITS, COST_FRACTION_DIGITS, tag)
     }
 
-    function createBalanceStore(ctx) {
+    function createBalanceStore(ctx, options = {}) {
+      const now = options.now ?? (() => Date.now())
+      const scheduleTimeout = options.setTimeout ?? ((callback, delay) => setTimeout(callback, delay))
+      const cancelTimeout = options.clearTimeout ?? (id => clearTimeout(id))
+
       let state = {
         status: 'idle',
         topUpWallets: [],
@@ -502,12 +527,35 @@ window.__ModuleLoader__.load({
         refreshing: false,
       }
       const listeners = new Set()
+      const watchers = new Map()
       let inflight = null
       let disposed = false
+      let failureStreak = 0
+      let retryAt = 0
+      let lastAttemptAt = -Infinity
+      let pollTimer = null
+
+      function sameWalletList(left, right) {
+        return left.length === right.length && left.every((wallet, index) => {
+          const other = right[index]
+          return other !== undefined && wallet.currency === other.currency && Object.is(wallet.amount, other.amount)
+        })
+      }
+
+      function sameSnapshot(left, right) {
+        return left.status === right.status
+          && left.updatedAt === right.updatedAt
+          && left.error === right.error
+          && left.refreshing === right.refreshing
+          && sameWalletList(left.topUpWallets, right.topUpWallets)
+          && sameWalletList(left.bonusWallets, right.bonusWallets)
+      }
 
       function publish(patch) {
         if (disposed) return
-        state = { ...state, ...patch }
+        const next = { ...state, ...patch }
+        if (sameSnapshot(state, next)) return
+        state = next
         for (const listener of listeners) listener()
       }
 
@@ -515,17 +563,45 @@ window.__ModuleLoader__.load({
         return state.topUpWallets.length > 0 || state.bonusWallets.length > 0
       }
 
+      function pollIntervalMs() {
+        let interval = 0
+        for (const watcher of watchers.values()) {
+          if (watcher.refreshMs > 0 && (interval === 0 || watcher.refreshMs < interval)) interval = watcher.refreshMs
+        }
+        return interval
+      }
+
+      function retryDelayMs() {
+        const base = pollIntervalMs() || FALLBACK_REFRESH_MS
+        const cap = Math.max(base, MAX_NETWORK_BACKOFF_MS)
+        return Math.min(cap, base * 2 ** Math.min(failureStreak - 1, 10))
+      }
+
+      function noteSuccess() {
+        failureStreak = 0
+        retryAt = 0
+      }
+
       function fail(error) {
+        if (error === 'unsupported') {
+          failureStreak = 0
+          retryAt = 0
+        } else {
+          failureStreak += 1
+          retryAt = now() + retryDelayMs()
+        }
         publish({ status: hasRenderableBalance() ? 'stale' : 'failed', error, refreshing: false })
       }
 
       function publishSignedOut() {
+        noteSuccess()
         publish({
           status: 'signedOut', topUpWallets: [], bonusWallets: [], updatedAt: 0, error: null, refreshing: false,
         })
       }
 
       function publishBalance(value) {
+        noteSuccess()
         const topUpWallets = normalizeWallets(value.value)
         const bonusWallets = normalizeWallets(value.bonusWallets)
         const hasValue = topUpWallets.length > 0 || bonusWallets.length > 0
@@ -533,30 +609,70 @@ window.__ModuleLoader__.load({
           status: hasValue ? 'ready' : 'empty',
           topUpWallets,
           bonusWallets,
-          updatedAt: hasValue ? Date.now() : 0,
+          updatedAt: hasValue ? now() : 0,
           error: null,
           refreshing: false,
         })
       }
 
-      function refresh() {
-        if (disposed) return Promise.resolve()
-        if (inflight !== null) return inflight
-        const remote = typeof ctx.get === 'function' ? ctx.get('remote') : ctx.remote
-        const account = remote && remote.account
-        if (!account || typeof account.getBalance !== 'function') {
-          fail('unsupported')
-          return Promise.resolve()
+      /**
+       * Share one timer between every mounted wallet. `isActive` keeps the
+       * "periodic reads only while the page is visible" rule without making
+       * the store depend on the DOM. A zero refreshMs disables only the
+       * periodic tick; event-driven and manual reads still work.
+       */
+      function watch(refreshMs, isActive = () => true) {
+        if (disposed) return () => {}
+        const token = Symbol('session-wallet-poll')
+        watchers.set(token, {
+          refreshMs: Number.isFinite(refreshMs) && refreshMs > 0 ? refreshMs : 0,
+          isActive,
+        })
+        armPollTimer()
+        return () => {
+          if (watchers.delete(token)) armPollTimer()
         }
+      }
+
+      function armPollTimer() {
+        if (pollTimer !== null) {
+          cancelTimeout(pollTimer)
+          pollTimer = null
+        }
+        if (disposed) return
+        const interval = pollIntervalMs()
+        if (interval === 0) return
+        pollTimer = scheduleTimeout(() => {
+          pollTimer = null
+          if (disposed) return
+          let active = false
+          for (const watcher of watchers.values()) {
+            if (watcher.isActive()) {
+              active = true
+              break
+            }
+          }
+          if (active) void autoRefresh()
+          armPollTimer()
+        }, interval)
+      }
+
+      function accountRemote() {
+        const remote = typeof ctx.get === 'function' ? ctx.get('remote') : ctx.remote
+        return remote && remote.account
+      }
+
+      function request(account, manual) {
+        if (manual) publish({ refreshing: true })
+        lastAttemptAt = now()
         const snapshot = ctx.locale.getSnapshot()
         const metadata = {
           version: CLIENT_VERSION,
           locale: snapshot.active || 'en',
           timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
         }
-        publish({ refreshing: true })
-        let request
-        request = (async () => {
+        let pending
+        pending = (async () => {
           try {
             const result = await account.getBalance(metadata)
             if (disposed) return
@@ -569,25 +685,63 @@ window.__ModuleLoader__.load({
               publishSignedOut()
               return
             }
-            if (value.status === 'ready') {
-              publishBalance(value)
-            } else {
-              fail('balance')
-            }
+            if (value.status === 'ready') publishBalance(value)
+            else fail('balance')
           } catch {
             if (!disposed) fail('network')
           }
         })().finally(() => {
-          if (inflight === request) inflight = null
+          if (inflight === pending) inflight = null
         })
-        inflight = request
-        return request
+        inflight = pending
+        return pending
+      }
+
+      function begin(manual) {
+        const account = accountRemote()
+        if (!account || typeof account.getBalance !== 'function') {
+          fail('unsupported')
+          return Promise.resolve()
+        }
+        return request(account, manual)
+      }
+
+      /**
+       * Manual read: always attempts, exposes the in-flight `refreshing` flag
+       * for the spinner, and joins an automatic read instead of duplicating it.
+       */
+      function refresh() {
+        if (disposed) return Promise.resolve()
+        if (inflight !== null) {
+          publish({ refreshing: true })
+          return inflight
+        }
+        return begin(true)
+      }
+
+      /**
+       * Automatic read: stays quiet (no `refreshing` publish) and joins an
+       * in-flight read. Attempts inside the minimum gap or the exponential
+       * backoff after a failure are skipped; an unsupported host is never
+       * probed automatically again.
+       */
+      function autoRefresh() {
+        if (disposed || inflight !== null) return inflight ?? Promise.resolve()
+        if (state.error === 'unsupported') return Promise.resolve()
+        const current = now()
+        if (current < retryAt || current - lastAttemptAt < AUTO_REFRESH_MIN_GAP_MS) return Promise.resolve()
+        return begin(false)
       }
 
       function dispose() {
         disposed = true
-        inflight = null
+        if (pollTimer !== null) {
+          cancelTimeout(pollTimer)
+          pollTimer = null
+        }
+        watchers.clear()
         listeners.clear()
+        inflight = null
       }
 
       return {
@@ -598,6 +752,8 @@ window.__ModuleLoader__.load({
           return () => { listeners.delete(listener) }
         },
         refresh,
+        autoRefresh,
+        watch,
         dispose,
       }
     }
@@ -962,8 +1118,8 @@ window.__ModuleLoader__.load({
       const panelMounted = open && position !== null
       const tag = localeTag(getLocaleId())
       const refreshMs = projection && Number.isFinite(projection.refreshMs) ? projection.refreshMs : FALLBACK_REFRESH_MS
-      const balanceView = deriveBalanceView(balance, t, tag)
-      const spendView = deriveSpendView(projection, t, tag)
+      const balanceView = useMemo(() => deriveBalanceView(balance, t, tag), [balance, t, tag])
+      const spendView = useMemo(() => deriveSpendView(projection, t, tag), [projection, t, tag])
       const slotWidths = useStableSlots(
         balanceView.known ? balanceView.available.length : 0,
         spendView.known ? spendView.shown.length : 0,
@@ -981,30 +1137,30 @@ window.__ModuleLoader__.load({
         open: t('aria.open'),
       })
 
-      // Mount and each idle/running transition refresh once; inflight requests are shared.
+      // Mount and each idle/running transition are automatic refresh triggers;
+      // the store shares in-flight reads and applies the automatic throttle.
       useEffect(() => {
-        void balanceStore.refresh()
+        void balanceStore.autoRefresh()
       }, [balanceStore, running])
 
-      const refreshIfVisible = useCallback(() => {
-        if (document.visibilityState === 'visible') void balanceStore.refresh()
-      }, [balanceStore])
+      // One timer per balance store, shared by every mounted wallet. The store
+      // keeps periodic reads paused while the page is hidden.
+      useEffect(
+        () => balanceStore.watch(refreshMs, () => document.visibilityState === 'visible'),
+        [balanceStore, refreshMs],
+      )
 
       useEffect(() => {
-        if (!(refreshMs > 0)) return undefined
-        const timer = setInterval(refreshIfVisible, refreshMs)
-        return () => clearInterval(timer)
-      }, [refreshIfVisible, refreshMs])
-
-      useEffect(() => {
-        const onFocus = () => { void balanceStore.refresh() }
-        document.addEventListener('visibilitychange', refreshIfVisible)
-        window.addEventListener('focus', onFocus)
-        return () => {
-          document.removeEventListener('visibilitychange', refreshIfVisible)
-          window.removeEventListener('focus', onFocus)
+        const onWake = () => {
+          if (document.visibilityState === 'visible') void balanceStore.autoRefresh()
         }
-      }, [balanceStore, refreshIfVisible])
+        document.addEventListener('visibilitychange', onWake)
+        window.addEventListener('focus', onWake)
+        return () => {
+          document.removeEventListener('visibilitychange', onWake)
+          window.removeEventListener('focus', onWake)
+        }
+      }, [balanceStore])
 
       const placePanel = useCallback(() => {
         const element = triggerRef.current

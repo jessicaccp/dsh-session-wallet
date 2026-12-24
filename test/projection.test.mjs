@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { NANO_PER_USD, normalizeWalletConfig } from '../lib/pricing.js'
 import {
-  createSessionWalletProjection, foldSessionWallet, initSessionWalletState,
+  createSessionWalletProjection, foldSessionWallet, initSessionWalletState, walletStateVersion,
 } from '../lib/projection.js'
 
 const config = normalizeWalletConfig()
@@ -192,7 +192,28 @@ test('checkpoint validators accept live state and reject malformed rows', () => 
   assert.throws(() => definition.wire.viewSchema.parse({ estimatedCostNanos: 'free' }), /invalid/)
   assert.equal(definition.key, 'sessionWallet')
   assert.equal(definition.wire.summary, false)
-  assert.equal(definition.stateVersion, 2)
+  assert.equal(definition.stateVersion, walletStateVersion(config))
+  assert.ok(Number.isSafeInteger(definition.stateVersion) && definition.stateVersion >= 0)
+})
+
+test('checkpoint state version tracks effective pricing config but not refresh cadence', () => {
+  const base = createSessionWalletProjection(config).stateVersion
+  assert.equal(createSessionWalletProjection(normalizeWalletConfig()).stateVersion, base)
+  assert.equal(createSessionWalletProjection(normalizeWalletConfig({ refreshMs: 60_000 })).stateVersion, base)
+  assert.equal(createSessionWalletProjection(normalizeWalletConfig({ refreshMs: 0 })).stateVersion, base)
+
+  const changedConfigs = [
+    { holidays: ['2026-12-24'] },
+    { peakWindowsUtc: [[2, 5]] },
+    { providers: ['deepseek-account'] },
+    { models: { 'deepseek-flash': { peak: { cacheHit: 0.006, cacheMiss: 0.31, output: 1.2 } } } },
+    { models: { 'deepseek-flash': null } },
+  ]
+  for (const raw of changedConfigs) {
+    const version = createSessionWalletProjection(normalizeWalletConfig(raw)).stateVersion
+    assert.notEqual(version, base)
+    assert.ok(Number.isSafeInteger(version) && version >= 0)
+  }
 })
 
 test('removing one unpriced sample drops only its model from the warning', () => {

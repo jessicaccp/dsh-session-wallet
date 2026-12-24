@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  NANO_PER_USD, isPeakTime, normalizeWalletConfig, priceUsage,
+  NANO_PER_USD, isPeakTime, normalizeWalletConfig, priceUsage, walletPricingConfigKey,
 } from '../lib/pricing.js'
 
 const config = normalizeWalletConfig()
@@ -128,4 +128,21 @@ test('invalid settlement timestamps stay unpriced instead of silently using off-
   for (const invalid of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, '2026-12-23T22:00:00.000Z']) {
     assert.equal(priceUsage(usage, 'deepseek-account', 'deepseek-flash', invalid, config), null)
   }
+})
+
+test('pricing config key is canonical and excludes refresh cadence', () => {
+  assert.equal(walletPricingConfigKey(config), walletPricingConfigKey(normalizeWalletConfig({ refreshMs: 5_000 })))
+  assert.equal(
+    walletPricingConfigKey(normalizeWalletConfig({ holidays: ['2026-12-25', '2026-12-24'] })),
+    walletPricingConfigKey(normalizeWalletConfig({ holidays: ['2026-12-24', '2026-12-25'] })),
+  )
+  const rates = { cacheHit: 1, cacheMiss: 2, output: 3 }
+  assert.equal(
+    walletPricingConfigKey(normalizeWalletConfig({ models: { alpha: { peak: rates }, beta: { peak: rates } } })),
+    walletPricingConfigKey(normalizeWalletConfig({ models: { beta: { peak: rates }, alpha: { peak: rates } } })),
+  )
+  assert.notEqual(
+    walletPricingConfigKey(normalizeWalletConfig({ models: { alpha: { peak: rates } } })),
+    walletPricingConfigKey(normalizeWalletConfig({ models: { alpha: { peak: { ...rates, output: 4 } } } })),
+  )
 })
