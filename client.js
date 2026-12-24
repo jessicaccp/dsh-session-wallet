@@ -9,7 +9,16 @@ window.__ModuleLoader__.load({
     } = React
 
     const NS = 'sessionWallet'
-    const DEFAULT_REFRESH_MS = 30_000
+    const PROJECTION_KEY = 'sessionWallet'
+    const FALLBACK_REFRESH_MS = 30_000
+    const NANO_PER_USD = 1_000_000_000
+    const COST_FRACTION_DIGITS = 4
+    const SMALLEST_POSITIVE_COST = 10 ** -COST_FRACTION_DIGITS
+    const SUPPORTED_CURRENCIES = new Set(['USD', 'CNY'])
+    const VIEWPORT_MARGIN = 12
+    const OVERLAY_GAP = 8
+    const PANEL_WIDTH = 348
+    const TOOLTIP_HOVER_DELAY_MS = 200
     const CLIENT_VERSION = (typeof process !== 'undefined' && process.env && process.env.DSH_CLIENT_VERSION) || '0.3.0-rc.5'
 
     const DICTS = {
@@ -23,6 +32,7 @@ window.__ModuleLoader__.load({
         'balance.recharge': 'Top-up',
         'balance.bonus': 'Bonus',
         'balance.loading': 'Loading balance…',
+        'balance.empty': 'The account returned no balance to display.',
         'balance.signedOut': 'Sign in to your DeepSeek account in Settings to see your balance.',
         'balance.failed': 'Could not read the balance right now. Try again.',
         'balance.stale': 'The refresh failed. Showing the last known balance.',
@@ -65,6 +75,7 @@ window.__ModuleLoader__.load({
         'balance.recharge': 'Recarga',
         'balance.bonus': 'Bônus',
         'balance.loading': 'Carregando saldo…',
+        'balance.empty': 'A conta não retornou nenhum saldo para exibir.',
         'balance.signedOut': 'Entre na sua conta DeepSeek nas Configurações para ver o saldo.',
         'balance.failed': 'Não foi possível ler o saldo agora. Tente novamente.',
         'balance.stale': 'A atualização falhou. Mostrando o último saldo conhecido.',
@@ -138,9 +149,6 @@ window.__ModuleLoader__.load({
   height: 14px;
   flex: none;
   color: currentColor;
-}
-.dsh-wallet-title .dsh-wallet-icon {
-  color: var(--dsw-alias-brand-primary);
 }
 .dsh-wallet-reading {
   display: inline-flex;
@@ -403,16 +411,18 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const INTL_LOCALES = Object.freeze({
+      en: 'en', pt: 'pt-BR', zh: 'zh-CN', ja: 'ja-JP', es: 'es-ES', fr: 'fr-FR', de: 'de-DE', ru: 'ru-RU',
+    })
+
     function localeTag(id) {
       const base = String(id || 'en').toLowerCase()
-      if (base === 'pt' || base.startsWith('pt-')) return 'pt-BR'
-      if (base === 'zh' || base.startsWith('zh-')) return 'zh-CN'
-      if (base === 'ja' || base.startsWith('ja-')) return 'ja-JP'
-      if (base === 'es' || base.startsWith('es-')) return 'es-ES'
-      if (base === 'fr' || base.startsWith('fr-')) return 'fr-FR'
-      if (base === 'de' || base.startsWith('de-')) return 'de-DE'
-      if (base === 'ru' || base.startsWith('ru-')) return 'ru-RU'
-      return base || 'en'
+      const primary = base.split('-')[0]
+      return INTL_LOCALES[base] ?? INTL_LOCALES[primary] ?? (base || 'en')
+    }
+
+    function isEnglishLocale(tag) {
+      return tag.toLowerCase().startsWith('en')
     }
 
     function numberText(value, minimumFractionDigits, maximumFractionDigits, tag) {
@@ -439,13 +449,8 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function walletSymbol(currency, tag) {
-      if (currency === 'CNY') return '¥'
-      return tag.toLowerCase().startsWith('en') ? '$' : 'US$'
-    }
-
     function formatWalletAmount(currency, value, tag) {
-      const symbol = walletSymbol(currency, tag)
+      const symbol = currency === 'CNY' ? '¥' : isEnglishLocale(tag) ? '$' : 'US$'
       if (value === 0) return symbol + numberText(0, 2, 2, tag)
       if (value < 0) {
         const magnitude = Math.abs(value)
@@ -456,28 +461,35 @@ window.__ModuleLoader__.load({
       return symbol + numberText(value, 2, 2, tag)
     }
 
+    function normalizeWallets(wallets) {
+      if (!Array.isArray(wallets)) return []
+      return wallets.flatMap((wallet) => {
+        if (!wallet || !SUPPORTED_CURRENCIES.has(wallet.currency)) return []
+        const amount = Number(wallet.balance)
+        return Number.isFinite(amount) ? [{ currency: wallet.currency, amount }] : []
+      })
+    }
+
     function formatWalletList(wallets, tag) {
-      if (!Array.isArray(wallets)) return null
+      if (wallets.length === 0) return null
       const sums = new Map()
       for (const wallet of wallets) {
-        if (!wallet || (wallet.currency !== 'USD' && wallet.currency !== 'CNY')) continue
-        const amount = Number(wallet.balance)
-        if (!Number.isFinite(amount)) continue
-        sums.set(wallet.currency, (sums.get(wallet.currency) || 0) + amount)
+        sums.set(wallet.currency, (sums.get(wallet.currency) ?? 0) + wallet.amount)
       }
-      if (sums.size === 0) return null
       return [...sums.entries()].map(([currency, value]) => formatWalletAmount(currency, value, tag)).join(' · ')
     }
 
     function formatEstimatedUsd(nanos, tag) {
-      const value = nanos / 1_000_000_000
-      const symbol = tag.toLowerCase().startsWith('en') ? '$' : 'US$'
-      // Four fixed decimal places keep the reading's glyph width stable while
-      // the estimate grows. A positive sub-resolution amount shows one unit
-      // of the last displayed place instead of collapsing to zero.
-      const shown = Number.isFinite(value) && value > 0 && value < 0.00005 ? 0.0001 : value
+      const value = nanos / NANO_PER_USD
+      const symbol = isEnglishLocale(tag) ? '$' : 'US$'
+      // Fixed decimals keep the reading's glyph width stable while the estimate
+      // grows. A positive sub-resolution amount shows the smallest displayable
+      // increment instead of collapsing to zero.
+      const shown = Number.isFinite(value) && value > 0 && value < SMALLEST_POSITIVE_COST / 2
+        ? SMALLEST_POSITIVE_COST
+        : value
       const safe = Number.isFinite(shown) && shown > 0 ? shown : 0
-      return symbol + numberText(safe, 4, 4, tag)
+      return symbol + numberText(safe, COST_FRACTION_DIGITS, COST_FRACTION_DIGITS, tag)
     }
 
     function createBalanceStore(ctx) {
@@ -485,7 +497,6 @@ window.__ModuleLoader__.load({
         status: 'idle',
         topUpWallets: [],
         bonusWallets: [],
-        hasBalance: false,
         updatedAt: 0,
         error: null,
         refreshing: false,
@@ -500,13 +511,41 @@ window.__ModuleLoader__.load({
         for (const listener of listeners) listener()
       }
 
+      function hasRenderableBalance() {
+        return state.topUpWallets.length > 0 || state.bonusWallets.length > 0
+      }
+
+      function fail(error) {
+        publish({ status: hasRenderableBalance() ? 'stale' : 'failed', error, refreshing: false })
+      }
+
+      function publishSignedOut() {
+        publish({
+          status: 'signedOut', topUpWallets: [], bonusWallets: [], updatedAt: 0, error: null, refreshing: false,
+        })
+      }
+
+      function publishBalance(value) {
+        const topUpWallets = normalizeWallets(value.value)
+        const bonusWallets = normalizeWallets(value.bonusWallets)
+        const hasValue = topUpWallets.length > 0 || bonusWallets.length > 0
+        publish({
+          status: hasValue ? 'ready' : 'empty',
+          topUpWallets,
+          bonusWallets,
+          updatedAt: hasValue ? Date.now() : 0,
+          error: null,
+          refreshing: false,
+        })
+      }
+
       function refresh() {
         if (disposed) return Promise.resolve()
         if (inflight !== null) return inflight
         const remote = typeof ctx.get === 'function' ? ctx.get('remote') : ctx.remote
         const account = remote && remote.account
         if (!account || typeof account.getBalance !== 'function') {
-          publish({ status: state.hasBalance ? 'stale' : 'failed', error: 'unsupported', refreshing: false })
+          fail('unsupported')
           return Promise.resolve()
         }
         const snapshot = ctx.locale.getSnapshot()
@@ -522,32 +561,21 @@ window.__ModuleLoader__.load({
             const result = await account.getBalance(metadata)
             if (disposed) return
             if (!result || result.ok !== true) {
-              publish({ status: state.hasBalance ? 'stale' : 'failed', error: 'remote', refreshing: false })
+              fail('remote')
               return
             }
             const value = result.value
             if (value === null) {
-              publish({
-                status: 'signedOut', topUpWallets: [], bonusWallets: [], hasBalance: false,
-                updatedAt: 0, error: null, refreshing: false,
-              })
+              publishSignedOut()
               return
             }
             if (value.status === 'ready') {
-              publish({
-                status: 'ready',
-                topUpWallets: Array.isArray(value.value) ? value.value : [],
-                bonusWallets: Array.isArray(value.bonusWallets) ? value.bonusWallets : [],
-                hasBalance: true,
-                updatedAt: Date.now(),
-                error: null,
-                refreshing: false,
-              })
+              publishBalance(value)
             } else {
-              publish({ status: state.hasBalance ? 'stale' : 'failed', error: 'balance', refreshing: false })
+              fail('balance')
             }
           } catch {
-            if (!disposed) publish({ status: state.hasBalance ? 'stale' : 'failed', error: 'network', refreshing: false })
+            if (!disposed) fail('network')
           }
         })().finally(() => {
           if (inflight === request) inflight = null
@@ -572,6 +600,189 @@ window.__ModuleLoader__.load({
         refresh,
         dispose,
       }
+    }
+
+    const ZERO_TOKENS = Object.freeze({
+      uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0,
+    })
+
+    function deriveBalanceView(balance, t, tag) {
+      const allWallets = [...balance.topUpWallets, ...balance.bonusWallets]
+      const topUp = formatWalletList(balance.topUpWallets, tag)
+      const bonus = formatWalletList(balance.bonusWallets, tag)
+      const available = formatWalletList(allWallets, tag)
+      const known = available !== null
+      const stale = balance.status === 'stale' && known
+      const loading = balance.status === 'idle' || (balance.refreshing && !known)
+      const shown = known ? available : loading ? '…' : '—'
+      const currencies = [...new Set(allWallets.map(wallet => wallet.currency))]
+
+      let ariaValue
+      if (known) ariaValue = stale ? `${available}, ${t('balance.staleShort')}` : available
+      else if (loading) ariaValue = t('balance.loadingShort')
+      else if (balance.status === 'signedOut') ariaValue = t('balance.signedOutShort')
+      else if (balance.status === 'empty') ariaValue = t('balance.unavailableShort')
+      else ariaValue = balance.error === 'unsupported' ? t('balance.unsupportedShort') : t('balance.failedShort')
+
+      let statusMessage = null
+      let statusTone = 'neutral'
+      if (balance.status === 'idle') statusMessage = t('balance.loading')
+      else if (balance.status === 'signedOut') statusMessage = t('balance.signedOut')
+      else if (balance.status === 'empty') statusMessage = t('balance.empty')
+      else if (balance.status === 'stale') {
+        statusMessage = balance.error === 'unsupported' ? t('balance.unsupported') : t('balance.stale')
+        statusTone = 'warn'
+      } else if (balance.error === 'unsupported') {
+        statusMessage = t('balance.unsupported')
+        statusTone = 'warn'
+      } else if (balance.status === 'failed') {
+        statusMessage = t('balance.failed')
+        statusTone = 'error'
+      }
+
+      const timeLabel = known && balance.updatedAt > 0
+        ? t(balance.status === 'stale' ? 'balance.lastKnown' : 'balance.updated', {
+            time: timeText(balance.updatedAt, tag),
+          })
+        : null
+
+      return { topUp, bonus, available, known, stale, shown, currencies, ariaValue, statusMessage, statusTone, timeLabel }
+    }
+
+    function formatModelName(name, t) {
+      return name === 'unknown/unknown'
+        ? t('spend.unknownModel')
+        : name.split('/').map(part => part === 'unknown' ? t('spend.unknownModel') : part).join('/')
+    }
+
+    function deriveSpendView(projection, t, tag) {
+      const known = projection !== undefined
+      const tokens = known ? {
+        uncachedInputTokens: projection.uncachedInputTokens,
+        cacheReadTokens: projection.cacheReadTokens,
+        cacheWriteTokens: projection.cacheWriteTokens,
+        outputTokens: projection.outputTokens,
+      } : ZERO_TOKENS
+      const totalTokens = tokens.uncachedInputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens + tokens.outputTokens
+      const costNanos = known ? projection.estimatedCostNanos : 0
+      const unpricedAttempts = known ? projection.unpricedAttempts : 0
+      const pricedAttempts = known ? projection.pricedAttempts : 0
+      const costNumber = formatEstimatedUsd(costNanos, tag)
+      const costPrefix = unpricedAttempts > 0 ? '≥' : '~'
+      const shown = known ? costPrefix + costNumber : '…'
+      const ariaValue = known
+        ? t(unpricedAttempts > 0 ? 'spend.atLeast' : 'spend.about', { value: costNumber })
+        : t('spend.loadingShort')
+      const modelNames = known
+        ? projection.unpricedModels.map(name => formatModelName(name, t)).join(', ')
+        : ''
+      return {
+        known, tokens, totalTokens, shown, ariaValue, unpricedAttempts, pricedAttempts, modelNames,
+      }
+    }
+
+    function slotFloors(tag) {
+      return isEnglishLocale(tag) ? { balance: 6, spend: 8 } : { balance: 8, spend: 10 }
+    }
+
+    function useStableSlots(balanceWidth, spendWidth, tag) {
+      const floors = slotFloors(tag)
+      const [widest, setWidest] = useState({ balance: 0, spend: 0 })
+      useLayoutEffect(() => {
+        setWidest((previous) => {
+          const next = {
+            balance: Math.max(previous.balance, balanceWidth),
+            spend: Math.max(previous.spend, spendWidth),
+          }
+          return next.balance === previous.balance && next.spend === previous.spend ? previous : next
+        })
+      }, [balanceWidth, spendWidth])
+      return {
+        balance: Math.max(floors.balance, widest.balance),
+        spend: Math.max(floors.spend, widest.spend),
+      }
+    }
+
+    function useWalletTooltip({ open, triggerRef, t }) {
+      const tooltipRef = useRef(null)
+      const timerRef = useRef(null)
+      const [anchor, setAnchor] = useState(null)
+      const [placement, setPlacement] = useState(null)
+
+      const dismiss = useCallback(() => {
+        if (timerRef.current !== null) {
+          clearTimeout(timerRef.current)
+          timerRef.current = null
+        }
+        setAnchor(null)
+        setPlacement(null)
+      }, [])
+
+      useEffect(() => () => {
+        if (timerRef.current !== null) clearTimeout(timerRef.current)
+      }, [])
+
+      useEffect(() => {
+        if (open) dismiss()
+      }, [open, dismiss])
+
+      const schedule = useCallback((delay) => {
+        if (open) return
+        if (timerRef.current !== null) clearTimeout(timerRef.current)
+        const show = () => {
+          timerRef.current = null
+          if (triggerRef.current !== null) {
+            setPlacement(null)
+            setAnchor(triggerRef.current.getBoundingClientRect())
+          }
+        }
+        if (delay > 0) timerRef.current = setTimeout(show, delay)
+        else show()
+      }, [open, triggerRef])
+
+      useLayoutEffect(() => {
+        if (anchor === null || tooltipRef.current === null) return
+        const bubble = tooltipRef.current
+        const width = bubble.offsetWidth
+        const height = bubble.offsetHeight
+        const center = anchor.left + anchor.width / 2
+        const left = Math.min(
+          window.innerWidth - VIEWPORT_MARGIN - width / 2,
+          Math.max(VIEWPORT_MARGIN + width / 2, center),
+        )
+        const above = anchor.top - OVERLAY_GAP
+        setPlacement(above - height >= VIEWPORT_MARGIN
+          ? { left, top: above, side: 'top' }
+          : { left, top: anchor.bottom + OVERLAY_GAP, side: 'bottom' })
+      }, [anchor])
+
+      let tooltip = null
+      if (anchor !== null && !open) {
+        const style = placement === null
+          ? { left: `${anchor.left + anchor.width / 2}px`, top: `${anchor.top - OVERLAY_GAP}px` }
+          : { left: `${placement.left}px`, top: `${placement.top}px` }
+        tooltip = createPortal(h('span', {
+          ref: tooltipRef,
+          className: 'dsh-wallet-tooltip',
+          role: 'tooltip',
+          'data-side': placement === null ? 'top' : placement.side,
+          'data-session-wallet-tooltip': '',
+          style,
+        }, h('span', { className: 'dsh-wallet-tooltip-label' }, t('aria.open'))), document.body)
+      }
+
+      const handlers = {
+        onPointerEnter: event => { if (event.pointerType !== 'touch') schedule(TOOLTIP_HOVER_DELAY_MS) },
+        onPointerLeave: dismiss,
+        onPointerDown: event => {
+          if (event.pointerType === 'touch' || event.button === 0) dismiss()
+        },
+        onFocus: event => {
+          if (event.currentTarget.matches(':focus-visible')) schedule(0)
+        },
+        onBlur: dismiss,
+      }
+      return { tooltip, handlers, dismiss }
     }
 
     class SessionWalletBoundary extends React.Component {
@@ -602,65 +813,211 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function WalletTrigger({
+      triggerRef, panelId, open, summary, t, balanceView, spendView, slotWidths, tooltip, onActivate,
+    }) {
+      return h('button', {
+        type: 'button',
+        ref: triggerRef,
+        className: 'dsh-session-wallet-pill',
+        'data-session-wallet': '',
+        'aria-haspopup': 'dialog',
+        'aria-expanded': open,
+        'aria-controls': panelId,
+        'aria-label': summary,
+        ...tooltip.handlers,
+        onClick: () => {
+          tooltip.dismiss()
+          onActivate()
+        },
+      },
+      h(WalletGlyph, { className: 'dsh-wallet-icon' }),
+      h('span', { className: 'dsh-wallet-reading dsh-wallet-reading--balance' },
+        h('span', { className: 'dsh-wallet-label' }, t('balance.label')),
+        h('span', {
+          className: 'dsh-wallet-value',
+          style: { minWidth: `${slotWidths.balance}ch` },
+        }, balanceView.shown),
+        balanceView.stale && h(StaleGlyph, { className: 'dsh-wallet-stale-mark' }),
+      ),
+      h('span', { className: 'dsh-wallet-sep', 'aria-hidden': true }, '·'),
+      h('span', { className: 'dsh-wallet-reading' },
+        h('span', { className: 'dsh-wallet-label' }, t('spend.label')),
+        h('span', {
+          className: 'dsh-wallet-value',
+          style: { minWidth: `${slotWidths.spend}ch` },
+        }, spendView.shown),
+      ))
+    }
+
+    function DetailRows({ rows }) {
+      return h('dl', { className: 'dsh-wallet-rows' }, rows.map(([label, value]) => (
+        h(React.Fragment, { key: label },
+          h('dt', null, label),
+          h('dd', null, value),
+        )
+      )))
+    }
+
+    function PanelSection({ id, icon, title, value, children }) {
+      return h('section', { className: 'dsh-wallet-section', 'aria-labelledby': id },
+        h('div', { className: 'dsh-wallet-header' },
+          h('span', { className: 'dsh-wallet-title', id },
+            h(icon, { className: 'dsh-wallet-icon' }),
+            title,
+          ),
+          h('span', { className: 'dsh-wallet-title-value' }, value),
+        ),
+        h('div', { className: 'dsh-wallet-rule', 'aria-hidden': true }),
+        children,
+      )
+    }
+
+    function WalletPanel({
+      t, tag, panelId, panelRef, position, balanceView, spendView, refreshing, canRefresh, currencyNote, onRefresh,
+    }) {
+      const tokenUnit = t('spend.tokenUnit')
+      const tokenValue = value => `${integerText(value, tag)} ${tokenUnit}`
+      const balanceRows = [
+        ...(balanceView.topUp === null ? [] : [[t('balance.recharge'), balanceView.topUp]]),
+        ...(balanceView.bonus === null ? [] : [[t('balance.bonus'), balanceView.bonus]]),
+      ]
+      const tokenRows = [
+        [t('spend.input'), tokenValue(spendView.tokens.uncachedInputTokens)],
+        ...(spendView.tokens.cacheReadTokens > 0
+          ? [[t('spend.cacheRead'), tokenValue(spendView.tokens.cacheReadTokens)]]
+          : []),
+        ...(spendView.tokens.cacheWriteTokens > 0
+          ? [[t('spend.cacheWrite'), tokenValue(spendView.tokens.cacheWriteTokens)]]
+          : []),
+        [t('spend.output'), tokenValue(spendView.tokens.outputTokens)],
+      ]
+
+      return createPortal(h('div', {
+        id: panelId,
+        ref: panelRef,
+        className: 'dsh-session-wallet-panel',
+        role: 'dialog',
+        'aria-label': t('title'),
+        'data-session-wallet-panel': '',
+        tabIndex: -1,
+        style: {
+          left: `${position.left}px`,
+          bottom: `${position.bottom}px`,
+          width: `${position.width}px`,
+          maxHeight: `${position.maxHeight}px`,
+        },
+      },
+      h(PanelSection, {
+        id: `${panelId}-balance`, icon: WalletGlyph, title: t('balance.total'), value: balanceView.shown,
+      },
+      balanceRows.length > 0 && h(DetailRows, { rows: balanceRows }),
+      balanceView.statusMessage !== null && h('div', {
+        className: 'dsh-wallet-message', 'data-tone': balanceView.statusTone, role: 'status',
+      }, balanceView.statusMessage),
+      currencyNote !== null && h('div', { className: 'dsh-wallet-currency-note', role: 'note' }, currencyNote)),
+
+      h(PanelSection, {
+        id: `${panelId}-spend`, icon: SpendGlyph, title: t('spend.sectionTitle'), value: spendView.shown,
+      },
+      spendView.unpricedAttempts > 0 && h('div', { className: 'dsh-wallet-warning', role: 'note' },
+        h(StaleGlyph, { className: 'dsh-wallet-warning-icon' }),
+        h('div', null,
+          h('strong', null, t('spend.unpricedTitle')),
+          h('span', null, t('spend.unpriced', { models: spendView.modelNames })),
+        ),
+      ),
+      spendView.known && spendView.pricedAttempts === 0 && spendView.unpricedAttempts === 0
+        && h('div', { className: 'dsh-wallet-empty' }, t('spend.noUsage'))),
+
+      spendView.totalTokens > 0 && h(PanelSection, {
+        id: `${panelId}-tokens`, icon: TokensGlyph, title: t('spend.tokens'), value: tokenValue(spendView.totalTokens),
+      }, h(DetailRows, { rows: tokenRows })),
+
+      h('p', { className: 'dsh-wallet-note' }, t('spend.note')),
+      (balanceView.timeLabel !== null || canRefresh) && h('div', { className: 'dsh-wallet-footer' },
+        balanceView.timeLabel !== null
+          ? h('span', null, balanceView.timeLabel)
+          : h('span', { 'aria-hidden': true }),
+        canRefresh && h('button', {
+          type: 'button',
+          className: 'dsh-wallet-refresh',
+          'data-refresh-balance': '',
+          'data-refreshing': refreshing ? 'true' : 'false',
+          disabled: refreshing,
+          onClick: onRefresh,
+        }, h(RefreshGlyph), refreshing ? t('refreshing') : t('refresh')),
+      )), document.body)
+    }
+
     function SessionWallet({ t, useProjection, useSession, balanceStore, getLocaleId }) {
-      const projection = useProjection('sessionWallet')
+      const projection = useProjection(PROJECTION_KEY)
       const running = typeof useSession === 'function' ? useSession(snapshot => snapshot.running) : false
       const balance = useSyncExternalStore(balanceStore.subscribe, balanceStore.getSnapshot, balanceStore.getSnapshot)
       const [open, setOpen] = useState(false)
       const [position, setPosition] = useState(null)
       const triggerRef = useRef(null)
       const panelRef = useRef(null)
-      const tooltipRef = useRef(null)
-      const tooltipTimer = useRef(null)
-      const [tooltipAnchor, setTooltipAnchor] = useState(null)
-      const [tooltipPlacement, setTooltipPlacement] = useState(null)
       const panelId = 'dsh-wallet-panel-' + React.useId().replace(/[^\w-]/g, '')
       const panelMounted = open && position !== null
       const tag = localeTag(getLocaleId())
-      const refreshMs = projection && Number.isFinite(projection.refreshMs) ? projection.refreshMs : DEFAULT_REFRESH_MS
-      // Reserve each numeric slot for the widest value already rendered in
-      // this mount, starting from a slot wide enough for a typical loaded
-      // balance/cost so the cold-load placeholder cannot collapse the dock.
-      const balanceSlotRef = useRef(tag.startsWith('pt') ? 8 : 6)
-      const spendSlotRef = useRef(tag.startsWith('pt') ? 10 : 8)
+      const refreshMs = projection && Number.isFinite(projection.refreshMs) ? projection.refreshMs : FALLBACK_REFRESH_MS
+      const balanceView = deriveBalanceView(balance, t, tag)
+      const spendView = deriveSpendView(projection, t, tag)
+      const slotWidths = useStableSlots(
+        balanceView.known ? balanceView.available.length : 0,
+        spendView.known ? spendView.shown.length : 0,
+        tag,
+      )
+      const tooltip = useWalletTooltip({ open, triggerRef, t })
+      const canRefresh = balance.error !== 'unsupported'
+      const currencyNote = balanceView.known && spendView.known
+        && balanceView.currencies.some(currency => currency !== 'USD')
+        ? t('balance.currencyNote', { currencies: balanceView.currencies.join(', ') })
+        : null
+      const summary = t('aria.summary', {
+        balance: `${t('balance.label')}: ${balanceView.ariaValue}`,
+        spend: spendView.ariaValue,
+        open: t('aria.open'),
+      })
 
-      useEffect(() => {
-        void balanceStore.refresh()
-      }, [balanceStore])
-
+      // Mount and each idle/running transition refresh once; inflight requests are shared.
       useEffect(() => {
         void balanceStore.refresh()
       }, [balanceStore, running])
 
-      useEffect(() => {
-        if (!(refreshMs > 0)) return undefined
-        const timer = setInterval(() => {
-          if (document.visibilityState === 'visible') void balanceStore.refresh()
-        }, refreshMs)
-        return () => clearInterval(timer)
-      }, [balanceStore, refreshMs])
+      const refreshIfVisible = useCallback(() => {
+        if (document.visibilityState === 'visible') void balanceStore.refresh()
+      }, [balanceStore])
 
       useEffect(() => {
-        const onVisibility = () => {
-          if (document.visibilityState === 'visible') void balanceStore.refresh()
+        if (!(refreshMs > 0)) return undefined
+        const timer = setInterval(refreshIfVisible, refreshMs)
+        return () => clearInterval(timer)
+      }, [refreshIfVisible, refreshMs])
+
+      useEffect(() => {
+        const onFocus = () => { void balanceStore.refresh() }
+        document.addEventListener('visibilitychange', refreshIfVisible)
+        window.addEventListener('focus', onFocus)
+        return () => {
+          document.removeEventListener('visibilitychange', refreshIfVisible)
+          window.removeEventListener('focus', onFocus)
         }
-        document.addEventListener('visibilitychange', onVisibility)
-        return () => document.removeEventListener('visibilitychange', onVisibility)
-      }, [balanceStore])
+      }, [balanceStore, refreshIfVisible])
 
       const placePanel = useCallback(() => {
         const element = triggerRef.current
         if (element === null) return
         const rect = element.getBoundingClientRect()
-        const margin = 12
-        const width = Math.min(348, window.innerWidth - margin * 2)
+        const width = Math.min(PANEL_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2)
         const centered = rect.left + rect.width / 2 - width / 2
-        const left = Math.max(margin, Math.min(window.innerWidth - margin - width, centered))
+        const left = Math.max(VIEWPORT_MARGIN, Math.min(window.innerWidth - VIEWPORT_MARGIN - width, centered))
         setPosition({
           left,
-          bottom: Math.max(margin, window.innerHeight - rect.top + 8),
+          bottom: Math.max(VIEWPORT_MARGIN, window.innerHeight - rect.top + OVERLAY_GAP),
           width,
-          maxHeight: Math.max(120, rect.top - margin - 8),
+          maxHeight: Math.max(120, rect.top - VIEWPORT_MARGIN - OVERLAY_GAP),
         })
       }, [])
 
@@ -670,325 +1027,78 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (!open) return undefined
-        const onPointerDown = (event) => {
-          if (triggerRef.current && triggerRef.current.contains(event.target)) return
-          if (panelRef.current && panelRef.current.contains(event.target)) return
-          setOpen(false)
-        }
-        const onClick = (event) => {
-          if (triggerRef.current && triggerRef.current.contains(event.target)) return
-          if (panelRef.current && panelRef.current.contains(event.target)) return
+        const closeIfOutside = (event) => {
+          if (triggerRef.current?.contains(event.target) || panelRef.current?.contains(event.target)) return
           setOpen(false)
         }
         const onKeyDown = (event) => {
           if (event.key !== 'Escape') return
           setOpen(false)
-          if (triggerRef.current) triggerRef.current.focus()
+          triggerRef.current?.focus()
         }
-        const onResize = () => setOpen(false)
-        document.addEventListener('pointerdown', onPointerDown, true)
-        document.addEventListener('click', onClick, true)
+        const onResize = () => {
+          if (panelRef.current?.contains(document.activeElement)) triggerRef.current?.focus()
+          setOpen(false)
+        }
+        document.addEventListener('pointerdown', closeIfOutside, true)
+        document.addEventListener('click', closeIfOutside, true)
         document.addEventListener('keydown', onKeyDown)
         window.addEventListener('resize', onResize)
         return () => {
-          document.removeEventListener('pointerdown', onPointerDown, true)
-          document.removeEventListener('click', onClick, true)
+          document.removeEventListener('pointerdown', closeIfOutside, true)
+          document.removeEventListener('click', closeIfOutside, true)
           document.removeEventListener('keydown', onKeyDown)
           window.removeEventListener('resize', onResize)
         }
       }, [open])
 
       useEffect(() => {
-        if (panelMounted && panelRef.current) panelRef.current.focus({ preventScroll: true })
+        if (panelMounted) panelRef.current?.focus({ preventScroll: true })
       }, [panelMounted])
 
-      useEffect(() => () => {
-        if (tooltipTimer.current !== null) clearTimeout(tooltipTimer.current)
-      }, [])
-
-      useLayoutEffect(() => {
-        if (tooltipAnchor === null || tooltipRef.current === null) return
-        const bubble = tooltipRef.current
-        const width = bubble.offsetWidth
-        const height = bubble.offsetHeight
-        const margin = 12
-        const center = tooltipAnchor.left + tooltipAnchor.width / 2
-        const left = Math.min(window.innerWidth - margin - width / 2, Math.max(margin + width / 2, center))
-        const above = tooltipAnchor.top - 8
-        if (above - height >= margin) {
-          setTooltipPlacement({ left, top: above, side: 'top' })
-        } else {
-          setTooltipPlacement({ left, top: tooltipAnchor.bottom + 8, side: 'bottom' })
-        }
-      }, [tooltipAnchor])
-
-      const topUp = formatWalletList(balance.topUpWallets, tag)
-      const bonus = formatWalletList(balance.bonusWallets, tag)
-      const available = formatWalletList([...balance.topUpWallets, ...balance.bonusWallets], tag)
-      const balanceKnown = available !== null
-      if (balanceKnown) balanceSlotRef.current = Math.max(balanceSlotRef.current, available.length)
-      const balanceStale = balance.status === 'stale' && balanceKnown
-      const balanceLoading = balance.status === 'idle' || (balance.refreshing && !balanceKnown)
-      const balanceShown = balanceKnown ? available : balanceLoading ? '…' : '—'
-      const balanceAriaValue = balanceKnown
-        ? (balanceStale ? `${available}, ${t('balance.staleShort')}` : available)
-        : balanceLoading
-          ? t('balance.loadingShort')
-          : balance.status === 'signedOut'
-            ? t('balance.signedOutShort')
-            : balance.error === 'unsupported'
-              ? t('balance.unsupportedShort')
-              : t('balance.failedShort')
-
-      const balanceCurrencies = [...new Set(
-        [...balance.topUpWallets, ...balance.bonusWallets]
-          .filter(wallet => wallet && (wallet.currency === 'USD' || wallet.currency === 'CNY'))
-          .map(wallet => wallet.currency),
-      )]
-      const canRefresh = balance.error !== 'unsupported'
-
-      const spendKnown = projection !== undefined
-      const costNanos = spendKnown ? projection.estimatedCostNanos : 0
-      const unpricedAttempts = spendKnown ? projection.unpricedAttempts : 0
-      const unpricedModels = spendKnown ? projection.unpricedModels : []
-      const pricedAttempts = spendKnown ? projection.pricedAttempts : 0
-      const tokens = spendKnown ? {
-        uncachedInputTokens: projection.uncachedInputTokens,
-        cacheReadTokens: projection.cacheReadTokens,
-        cacheWriteTokens: projection.cacheWriteTokens,
-        outputTokens: projection.outputTokens,
-      } : { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }
-      const totalTokens = tokens.uncachedInputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens + tokens.outputTokens
-      const costNumber = formatEstimatedUsd(costNanos, tag)
-      const costPrefix = unpricedAttempts > 0 ? '≥' : '~'
-      const spendShown = spendKnown ? costPrefix + costNumber : '…'
-      if (spendKnown) spendSlotRef.current = Math.max(spendSlotRef.current, spendShown.length)
-      const spendAriaValue = spendKnown
-        ? t(unpricedAttempts > 0 ? 'spend.atLeast' : 'spend.about', { value: costNumber })
-        : t('spend.loadingShort')
-      const summary = t('aria.summary', {
-        balance: `${t('balance.label')}: ${balanceAriaValue}`,
-        spend: spendAriaValue,
-        open: t('aria.open'),
-      })
-
-      let statusMessage = null
-      let statusTone = 'neutral'
-      if (balance.status === 'idle') {
-        statusMessage = t('balance.loading')
-      } else if (balance.status === 'signedOut') {
-        statusMessage = t('balance.signedOut')
-      } else if (balance.status === 'stale') {
-        statusMessage = balance.error === 'unsupported' ? t('balance.unsupported') : t('balance.stale')
-        statusTone = 'warn'
-      } else if (balance.error === 'unsupported') {
-        statusMessage = t('balance.unsupported')
-        statusTone = 'warn'
-      } else if (balance.status === 'failed') {
-        statusMessage = t('balance.failed')
-        statusTone = 'error'
-      }
-
-      const modelNames = unpricedModels.map(name => {
-        if (name === 'unknown/unknown') return t('spend.unknownModel')
-        return name.split('/').map(part => part === 'unknown' ? t('spend.unknownModel') : part).join('/')
-      }).join(', ')
-
-      let timeLabel = null
-      if (balanceKnown && balance.updatedAt > 0) {
-        const time = timeText(balance.updatedAt, tag)
-        timeLabel = t(balance.status === 'stale' ? 'balance.lastKnown' : 'balance.updated', { time })
-      }
-      const currencyNote = balanceKnown && spendKnown && balanceCurrencies.some(currency => currency !== 'USD')
-        ? t('balance.currencyNote', { currencies: balanceCurrencies.join(', ') })
-        : null
-
-      const dismissTooltip = () => {
-        if (tooltipTimer.current !== null) {
-          clearTimeout(tooltipTimer.current)
-          tooltipTimer.current = null
-        }
-        setTooltipAnchor(null)
-        setTooltipPlacement(null)
-      }
-
-      const scheduleTooltip = delay => {
-        if (open) return
-        if (tooltipTimer.current !== null) clearTimeout(tooltipTimer.current)
-        const show = () => {
-          tooltipTimer.current = null
-          if (triggerRef.current === null) return
-          setTooltipPlacement(null)
-          setTooltipAnchor(triggerRef.current.getBoundingClientRect())
-        }
-        if (delay > 0) tooltipTimer.current = setTimeout(show, delay)
-        else show()
-      }
-
-      const pill = h('button', {
-        type: 'button',
-        ref: triggerRef,
-        className: 'dsh-session-wallet-pill',
-        'data-session-wallet': '',
-        'aria-haspopup': 'dialog',
-        'aria-expanded': open,
-        'aria-controls': panelId,
-        'aria-label': summary,
-        onPointerEnter: event => { if (event.pointerType !== 'touch') scheduleTooltip(200) },
-        onPointerLeave: dismissTooltip,
-        onPointerDown: event => {
-          if (event.pointerType === 'touch' || event.button === 0) dismissTooltip()
-        },
-        onFocus: event => {
-          if (event.currentTarget.matches(':focus-visible')) scheduleTooltip(0)
-        },
-        onBlur: dismissTooltip,
-        onClick: () => {
-          dismissTooltip()
-          setOpen(value => !value)
-        },
-      },
-      h(WalletGlyph, { className: 'dsh-wallet-icon' }),
-      h('span', { className: 'dsh-wallet-reading dsh-wallet-reading--balance' },
-        h('span', { className: 'dsh-wallet-label' }, t('balance.label')),
-        h('span', {
-          className: 'dsh-wallet-value',
-          style: { minWidth: `${balanceSlotRef.current}ch` },
-        }, balanceShown),
-        balanceStale && h(StaleGlyph, { className: 'dsh-wallet-stale-mark' }),
-      ),
-      h('span', { className: 'dsh-wallet-sep', 'aria-hidden': true }, '·'),
-      h('span', { className: 'dsh-wallet-reading' },
-        h('span', { className: 'dsh-wallet-label' }, t('spend.label')),
-        h('span', {
-          className: 'dsh-wallet-value',
-          style: { minWidth: `${spendSlotRef.current}ch` },
-        }, spendShown),
-      ))
-
-      let tooltip = null
-      if (tooltipAnchor !== null && !open) {
-        const placement = tooltipPlacement
-        tooltip = createPortal(h('span', {
-          ref: tooltipRef,
-          className: 'dsh-wallet-tooltip',
-          role: 'tooltip',
-          'data-side': placement === null ? 'top' : placement.side,
-          'data-session-wallet-tooltip': '',
-          style: placement === null
-            ? {
-                left: `${tooltipAnchor.left + tooltipAnchor.width / 2}px`,
-                top: `${tooltipAnchor.top - 8}px`,
-              }
-            : { left: `${placement.left}px`, top: `${placement.top}px` },
-        }, h('span', { className: 'dsh-wallet-tooltip-label' }, t('aria.open'))), document.body)
-      }
-
-      let panel = null
-      if (panelMounted) {
-        const balanceTitleId = panelId + '-balance'
-        const spendTitleId = panelId + '-spend'
-        const tokensTitleId = panelId + '-tokens'
-        const tokenUnit = t('spend.tokenUnit')
-        const tokenValue = value => `${integerText(value, tag)} ${tokenUnit}`
-        panel = createPortal(h('div', {
-          id: panelId,
-          ref: panelRef,
-          className: 'dsh-session-wallet-panel',
-          role: 'dialog',
-          'aria-label': t('title'),
-          'data-session-wallet-panel': '',
-          tabIndex: -1,
-          style: {
-            left: `${position.left}px`,
-            bottom: `${position.bottom}px`,
-            width: `${position.width}px`,
-            maxHeight: `${position.maxHeight}px`,
-          },
-        },
-        h('section', { className: 'dsh-wallet-section', 'aria-labelledby': balanceTitleId },
-          h('div', { className: 'dsh-wallet-header' },
-            h('span', { className: 'dsh-wallet-title', id: balanceTitleId },
-              h(WalletGlyph, { className: 'dsh-wallet-icon' }),
-              t('balance.total'),
-            ),
-            h('span', { className: 'dsh-wallet-title-value' }, balanceShown),
-          ),
-          h('div', { className: 'dsh-wallet-rule', 'aria-hidden': true }),
-          (topUp !== null || bonus !== null) && h('dl', { className: 'dsh-wallet-rows' },
-            topUp !== null && h(React.Fragment, null,
-              h('dt', null, t('balance.recharge')),
-              h('dd', null, topUp),
-            ),
-            bonus !== null && h(React.Fragment, null,
-              h('dt', null, t('balance.bonus')),
-              h('dd', null, bonus),
-            ),
-          ),
-          statusMessage !== null && h('div', { className: 'dsh-wallet-message', 'data-tone': statusTone, role: 'status' }, statusMessage),
-          currencyNote !== null && h('div', { className: 'dsh-wallet-currency-note', role: 'note' }, currencyNote),
-        ),
-        h('section', { className: 'dsh-wallet-section', 'aria-labelledby': spendTitleId },
-          h('div', { className: 'dsh-wallet-header' },
-            h('span', { className: 'dsh-wallet-title', id: spendTitleId },
-              h(SpendGlyph, { className: 'dsh-wallet-icon' }),
-              t('spend.sectionTitle'),
-            ),
-            h('span', { className: 'dsh-wallet-title-value' }, spendShown),
-          ),
-          h('div', { className: 'dsh-wallet-rule', 'aria-hidden': true }),
-          unpricedAttempts > 0 && h('div', { className: 'dsh-wallet-warning', role: 'note' },
-            h(StaleGlyph, { className: 'dsh-wallet-warning-icon' }),
-            h('div', null,
-              h('strong', null, t('spend.unpricedTitle')),
-              h('span', null, t('spend.unpriced', { models: modelNames })),
-            ),
-          ),
-          spendKnown && pricedAttempts === 0 && unpricedAttempts === 0 && h('div', { className: 'dsh-wallet-empty' }, t('spend.noUsage')),
-        ),
-        totalTokens > 0 && h('section', { className: 'dsh-wallet-section', 'aria-labelledby': tokensTitleId },
-          h('div', { className: 'dsh-wallet-header' },
-            h('span', { className: 'dsh-wallet-title', id: tokensTitleId },
-              h(TokensGlyph, { className: 'dsh-wallet-icon' }),
-              t('spend.tokens'),
-            ),
-            h('span', { className: 'dsh-wallet-title-value' }, tokenValue(totalTokens)),
-          ),
-          h('div', { className: 'dsh-wallet-rule', 'aria-hidden': true }),
-          h('dl', { className: 'dsh-wallet-rows' },
-            h('dt', null, t('spend.input')),
-            h('dd', null, tokenValue(tokens.uncachedInputTokens)),
-            tokens.cacheReadTokens > 0 && h(React.Fragment, null,
-              h('dt', null, t('spend.cacheRead')),
-              h('dd', null, tokenValue(tokens.cacheReadTokens)),
-            ),
-            tokens.cacheWriteTokens > 0 && h(React.Fragment, null,
-              h('dt', null, t('spend.cacheWrite')),
-              h('dd', null, tokenValue(tokens.cacheWriteTokens)),
-            ),
-            h('dt', null, t('spend.output')),
-            h('dd', null, tokenValue(tokens.outputTokens)),
-          ),
-        ),
-        h('p', { className: 'dsh-wallet-note' }, t('spend.note')),
-        (timeLabel !== null || canRefresh) && h('div', { className: 'dsh-wallet-footer' },
-          timeLabel !== null ? h('span', null, timeLabel) : h('span', { 'aria-hidden': true }),
-          canRefresh && h('button', {
-            type: 'button',
-            className: 'dsh-wallet-refresh',
-            'data-refresh-balance': '',
-            'data-refreshing': balance.refreshing ? 'true' : 'false',
-            disabled: balance.refreshing,
-            onClick: () => { void balanceStore.refresh() },
-          }, h(RefreshGlyph), balance.refreshing ? t('refreshing') : t('refresh')),
-        )), document.body)
-      }
-
-      return h(React.Fragment, null, h('style', { 'data-session-wallet-style': '' }, CSS), pill, tooltip, panel)
+      return h(React.Fragment, null,
+        h('style', { 'data-session-wallet-style': '' }, CSS),
+        h(WalletTrigger, {
+          triggerRef,
+          panelId,
+          open,
+          summary,
+          t,
+          balanceView,
+          spendView,
+          slotWidths,
+          tooltip,
+          onActivate: () => setOpen(value => !value),
+        }),
+        tooltip.tooltip,
+        panelMounted && h(WalletPanel, {
+          t,
+          tag,
+          panelId,
+          panelRef,
+          position,
+          balanceView,
+          spendView,
+          refreshing: balance.refreshing,
+          canRefresh,
+          currencyNote,
+          onRefresh: () => { void balanceStore.refresh() },
+        }),
+      )
     }
 
     return {
       inject: ['slots', 'locale', 'remote', 'remote.account'],
+      /** Pure helpers exposed only for the Node contract tests; not used by the module loader. */
+      __test: Object.freeze({
+        createBalanceStore,
+        deriveBalanceView,
+        deriveSpendView,
+        formatEstimatedUsd,
+        formatWalletList,
+        normalizeWallets,
+        slotFloors,
+      }),
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, DICTS), 'session-wallet: dictionaries')
         const balanceStore = createBalanceStore(ctx)

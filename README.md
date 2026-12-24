@@ -66,7 +66,7 @@ Defaults work without changes. To adjust rates, schedules, or refresh interval, 
 
 ## Development
 
-No runtime dependencies or build step. Tests cover rates, projection, retries, and the client contract:
+No runtime dependencies or build step. Tests cover rates, projection and retries, balance formatting and state derivation, the balance store, and the client registration/theme contract:
 
 ```powershell
 npm test

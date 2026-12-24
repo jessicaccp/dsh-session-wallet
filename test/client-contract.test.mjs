@@ -1,19 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import vm from 'node:vm'
-
-const source = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-
-function loadFactory() {
-  let loaded
-  const sandbox = { window: { __ModuleLoader__: { load(module) { loaded = module } } } }
-  vm.createContext(sandbox)
-  vm.runInContext(source, sandbox)
-  assert.equal(loaded.id, '@local/session-wallet')
-  const fakeReact = { createElement() {}, Fragment: {}, Component: class {}, useId() { return ':r0:' } }
-  return loaded.factory(name => name === 'react' ? fakeReact : { createPortal() {} })
-}
+import { clientSource as source, loadClient as loadFactory } from './support/load-client.mjs'
 
 test('client registers one localized entry in the composer dock', () => {
   const client = loadFactory()
@@ -55,7 +42,7 @@ test('English and Brazilian Portuguese dictionaries have the same keys', () => {
   const en = Object.keys(dictionaries.en).sort()
   const pt = Object.keys(dictionaries.pt).sort()
   assert.deepEqual(pt, en)
-  assert.equal(en.length, 40)
+  assert.equal(en.length, 41)
   // The persistent reading names both values directly; the estimate qualifier is visible.
   assert.equal(dictionaries.pt['balance.label'], 'Saldo')
   assert.equal(dictionaries.pt['spend.label'], 'Gasto')
@@ -94,9 +81,9 @@ test('plugin styling uses theme variables rather than literal colors', () => {
   assert.match(resting, /padding: 1px 8px;/)
   assert.doesNotMatch(css, /dsh-wallet-chevron|data-running/)
   assert.match(css, /\.dsh-wallet-value \{\s*display: inline-block;\s*text-align: right;/)
-  // Both changing numbers reserve a tabular width; cost formatting has fixed decimals.
-  assert.equal((source.match(/style: \{ minWidth: `\$\{[a-zA-Z]+SlotRef\.current\}ch` \}/g) ?? []).length, 2)
-  assert.match(source, /numberText\(safe, 4, 4, tag\)/)
+  // Both changing numbers render inside a reserved ch-width slot.
+  assert.equal((source.match(/style: \{ minWidth: `\$\{slotWidths\.(?:balance|spend)\}ch` \}/g) ?? []).length, 2)
+  assert.equal((css.match(/\.dsh-wallet-title \.dsh-wallet-icon \{/g) ?? []).length, 1)
   const separator = css.slice(css.indexOf('.dsh-wallet-sep {'), css.indexOf('.dsh-wallet-stale-mark'))
   assert.match(separator, /margin: 0;/)
 
