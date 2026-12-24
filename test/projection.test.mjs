@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { NANO_PER_USD, normalizeWalletConfig } from '../lib/pricing.js'
 import {
-  createSessionWalletProjection, foldSessionWallet, initSessionWalletState, walletStateVersion,
+  MAX_UNPRICED_MODELS, createSessionWalletProjection, foldSessionWallet, initSessionWalletState, walletStateVersion,
 } from '../lib/projection.js'
 
 const config = normalizeWalletConfig()
@@ -32,10 +32,12 @@ function view(state) {
 test('empty state shows zero spend and the configured poll interval', () => {
   assert.deepEqual(view(initSessionWalletState()), {
     refreshMs: 30_000,
+    ratesCheckedOn: '2026-12-23',
     estimatedCostNanos: 0,
     pricedAttempts: 0,
     unpricedAttempts: 0,
     unpricedModels: [],
+    unpricedModelsTruncated: false,
     uncachedInputTokens: 0,
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
@@ -214,6 +216,53 @@ test('checkpoint state version tracks effective pricing config but not refresh c
     assert.notEqual(version, base)
     assert.ok(Number.isSafeInteger(version) && version >= 0)
   }
+})
+
+test('wire view keeps identity when a state change leaves every visible value equal', () => {
+  const definition = createSessionWalletProjection(config)
+  let state = foldSessionWallet(initSessionWalletState(), messageEvent(1, 1, { inputTokens: 10 }), config)
+  const initial = definition.wire.view(state)
+  assert.equal(definition.wire.view(state), initial)
+
+  const routeChanged = foldSessionWallet(state, {
+    type: 'request/header', time: offPeakTime,
+    data: { header: { config: { provider: 'deepseek-account', model: 'deepseek-v4-pro' } }, reason: 'change' },
+  }, config)
+  assert.notEqual(routeChanged, state)
+  assert.equal(definition.wire.view(routeChanged), initial)
+
+  const retried = foldSessionWallet(routeChanged, {
+    type: 'llm/retry-started', time: offPeakTime, data: { retryId: 'r', turn: 1, step: 1, retry: 1 },
+  }, config)
+  assert.equal(retried.last, null)
+  assert.equal(definition.wire.view(retried), initial)
+
+  const changed = foldSessionWallet(retried, messageEvent(2, 1, { inputTokens: 20 }), config)
+  assert.notEqual(definition.wire.view(changed), initial)
+})
+
+test('unpriced model names are capped while every unpriced attempt stays counted', () => {
+  const definition = createSessionWalletProjection(config)
+  const overflow = 8
+  const total = MAX_UNPRICED_MODELS + overflow
+  let state = initSessionWalletState()
+  for (let index = 0; index < total; index++) {
+    state = foldSessionWallet(state, messageEvent(1, index + 1, { inputTokens: 10 }, offPeakTime, 'other', `model-${index}`), config)
+  }
+  assert.equal(Object.keys(state.unpricedByModel).length, MAX_UNPRICED_MODELS)
+  assert.equal(state.unpricedOtherAttempts, overflow)
+  const out = view(state)
+  assert.equal(out.unpricedAttempts, total)
+  assert.equal(out.unpricedModels.length, MAX_UNPRICED_MODELS)
+  assert.equal(out.unpricedModelsTruncated, true)
+
+  // Replacing the latest overflow attempt decrements only the overflow count.
+  state = foldSessionWallet(state, messageEvent(1, total, { inputTokens: 10 }, offPeakTime), config)
+  assert.equal(state.unpricedOtherAttempts, overflow - 1)
+  const replaced = view(state)
+  assert.equal(replaced.unpricedAttempts, total - 1)
+  assert.equal(replaced.unpricedModelsTruncated, true)
+  assert.throws(() => definition.stateSchema.parse({ ...state, unpricedOtherAttempts: -1 }), /invalid/)
 })
 
 test('removing one unpriced sample drops only its model from the warning', () => {

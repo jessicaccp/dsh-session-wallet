@@ -6,9 +6,9 @@ const url = new URL('../../client.js', import.meta.url)
 export const clientSource = fs.readFileSync(url, 'utf8')
 
 /** Load the browser module in a VM with inert React stubs and return its exported face. */
-export function loadClient() {
+export function loadClient(globals = {}) {
   let loaded
-  const sandbox = { window: { __ModuleLoader__: { load(module) { loaded = module } } } }
+  const sandbox = { ...globals, window: { __ModuleLoader__: { load(module) { loaded = module } } } }
   vm.createContext(sandbox)
   vm.runInContext(clientSource, sandbox)
   assert.equal(loaded.id, '@local/session-wallet')

@@ -23,7 +23,7 @@ The reading appears alongside the native statistics:
 - **Balance:** top-up + bonus in the connected account, in its original currency.
 - **Spent:** estimated USD cost of this session's usage. `~` means about; `≥` means at least, when some calls have no configured rate.
 
-Click the reading to open a panel with **Account balance**, **Session spend**, and **Tokens in estimate**. It shows the last refresh time, offers **Refresh**, and warns about unpriced models or different currencies. `Esc` or clicking outside closes it.
+Click the reading to open a panel with **Account balance**, **Session spend**, and **Tokens in estimate**. It shows the last refresh time, the date the default rates were checked, offers **Refresh**, and warns about unpriced models or different currencies. `Esc` or clicking outside closes it.
 
 Balance is read when the session opens, when a run starts or finishes, when the window regains focus or becomes visible, at most every 30 seconds while the page is visible, and manually. Automatic triggers share a 5-second minimum gap, and failed network reads back off exponentially up to 5 minutes. Unsupported balance lookups are not retried automatically. If a refresh fails, the last known value stays visible with an outdated warning.
 
@@ -44,7 +44,9 @@ Spend uses provider-reported tokens from each completed model response, includin
 
 Default peak hours are 01:00–04:00 and 06:00–10:00 UTC, Monday through Friday. Weekends are off-peak. Cache writes are billed as cache misses. Default routes are `deepseek-account` and `deepseek-official`.
 
-The value is a **local estimate**, not an official invoice. Rates are not updated automatically; auxiliary calls outside the log, subagents, discounts, and taxes may not be included. Spend is always shown in USD, without currency conversion.
+The value is a **local estimate**, not an official invoice. Rates are not updated automatically; the review date of the default rates is shown in the panel. Auxiliary calls outside the log, subagent sessions, discounts, and taxes may not be included. Spend is always shown in USD, without currency conversion.
+
+Unpriced routes are named individually up to 32 distinct models. Further routes are grouped as “other models” in the warning, while every unpriced attempt still counts toward the `≥` lower-bound indicator.
 
 ## Configuration
 
@@ -55,6 +57,7 @@ Defaults work without changes. To adjust rates, schedules, or refresh interval, 
   name: '@local/session-wallet'
   config:
     refreshMs: 30000                 # 0 disables periodic polling
+    ratesCheckedOn: '2026-12-23'     # date shown in the panel; update after reviewing rates
     providers: [deepseek-account, deepseek-official]
     peakWindowsUtc: [[1, 4], [6, 10]]
     holidays: ['2027-01-01']         # UTC dates treated as off-peak
@@ -64,11 +67,11 @@ Defaults work without changes. To adjust rates, schedules, or refresh interval, 
         offPeak: { cacheHit: 0.003, cacheMiss: 0.15, output: 0.6 }
 ```
 
-Changing a pricing option (`providers`, `peakWindowsUtc`, `holidays`, or `models`) also invalidates the cached spend state automatically, so sessions are recomputed with the new rates instead of keeping costs from the previous configuration. `refreshMs` changes the polling cadence only and does not invalidate cached costs.
+Changing a pricing option (`providers`, `peakWindowsUtc`, `holidays`, or `models`) also invalidates the cached spend state automatically, so sessions are recomputed with the new rates instead of keeping costs from the previous configuration. `refreshMs` and `ratesCheckedOn` are informational only and do not invalidate cached costs.
 
 ## Development
 
-No runtime dependencies or build step. Tests cover rates, projection and retries, config-aware checkpoint versions, balance formatting and state derivation, the balance store's throttling/backoff/timer behavior, and the client registration/theme contract:
+No runtime dependencies or build step. Tests cover rates, projection and retries, config-aware checkpoint versions, stable wire views, bounded unpriced model reporting, balance formatting and state derivation, the balance store's throttling/backoff/timer behavior, and the client registration/theme contract:
 
 ```powershell
 npm test

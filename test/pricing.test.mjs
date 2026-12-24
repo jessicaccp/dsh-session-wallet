@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  NANO_PER_USD, isPeakTime, normalizeWalletConfig, priceUsage, walletPricingConfigKey,
+  DEFAULT_RATES_CHECKED_ON, NANO_PER_USD, isPeakTime, normalizeWalletConfig, priceUsage, walletPricingConfigKey,
 } from '../lib/pricing.js'
 
 const config = normalizeWalletConfig()
@@ -144,5 +144,15 @@ test('pricing config key is canonical and excludes refresh cadence', () => {
   assert.notEqual(
     walletPricingConfigKey(normalizeWalletConfig({ models: { alpha: { peak: rates } } })),
     walletPricingConfigKey(normalizeWalletConfig({ models: { alpha: { peak: { ...rates, output: 4 } } } })),
+  )
+})
+
+test('rates review date is validated, exposed in config, and excluded from the pricing key', () => {
+  assert.equal(config.ratesCheckedOn, DEFAULT_RATES_CHECKED_ON)
+  assert.equal(normalizeWalletConfig({ ratesCheckedOn: '2028-02-29' }).ratesCheckedOn, '2028-02-29')
+  assert.throws(() => normalizeWalletConfig({ ratesCheckedOn: '2026-02-30' }), /ratesCheckedOn/)
+  assert.equal(
+    walletPricingConfigKey(normalizeWalletConfig({ ratesCheckedOn: '2028-02-29' })),
+    walletPricingConfigKey(config),
   )
 })

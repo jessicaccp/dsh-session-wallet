@@ -21,7 +21,9 @@ window.__ModuleLoader__.load({
     const TOOLTIP_HOVER_DELAY_MS = 200
     const AUTO_REFRESH_MIN_GAP_MS = 5_000
     const MAX_NETWORK_BACKOFF_MS = 5 * 60_000
-    const CLIENT_VERSION = (typeof process !== 'undefined' && process.env && process.env.DSH_CLIENT_VERSION) || '0.3.0-rc.5'
+    // DSH injects the running build version into client modules. Outside a DSH
+    // client build, send an honest placeholder instead of a stale release.
+    const CLIENT_VERSION = (typeof process !== 'undefined' && process.env && process.env.DSH_CLIENT_VERSION) || 'unknown'
 
     const DICTS = {
       en: {
@@ -50,7 +52,7 @@ window.__ModuleLoader__.load({
         'balance.currencyNote': 'Different currencies: balance in {currencies}; estimate in USD. No exchange-rate conversion is applied.',
         'spend.loadingShort': 'loading',
         'spend.sectionTitle': 'Session spend',
-        'spend.note': 'Local estimate based on DeepSeek’s published API rates, including peak and off-peak pricing. It is not an official invoice.',
+        'spend.note': 'Local estimate based on DeepSeek’s published API rates, including peak and off-peak pricing. Subagent sessions and auxiliary calls may not be included. It is not an official invoice.',
         'spend.tokens': 'Tokens in estimate',
         'spend.tokenUnit': 'tok',
         'spend.input': 'Input · cache miss',
@@ -61,6 +63,8 @@ window.__ModuleLoader__.load({
         'spend.unpricedTitle': 'Some calls are not included',
         'spend.unpriced': 'No rate is configured for {models}. The estimate is a lower bound.',
         'spend.unknownModel': 'unknown model',
+        'spend.moreModels': 'other models',
+        'spend.ratesChecked': 'Default rates checked on {date}.',
         'spend.about': 'about {value}',
         'spend.atLeast': 'at least {value}',
         'aria.open': 'Open details',
@@ -93,7 +97,7 @@ window.__ModuleLoader__.load({
         'balance.currencyNote': 'Moedas diferentes: saldo em {currencies}; estimativa em US$. Não há conversão cambial.',
         'spend.loadingShort': 'carregando',
         'spend.sectionTitle': 'Gasto da sessão',
-        'spend.note': 'Estimativa local pelas tarifas públicas da API DeepSeek, com preço de pico e fora de pico. Não é a fatura oficial.',
+        'spend.note': 'Estimativa local pelas tarifas públicas da API DeepSeek, com preço de pico e fora de pico. Sessões de subagentes e chamadas auxiliares podem não estar incluídas. Não é a fatura oficial.',
         'spend.tokens': 'Tokens da estimativa',
         'spend.tokenUnit': 'tok',
         'spend.input': 'Entrada sem cache',
@@ -104,6 +108,8 @@ window.__ModuleLoader__.load({
         'spend.unpricedTitle': 'Algumas chamadas estão fora da estimativa',
         'spend.unpriced': 'Não há tarifa configurada para {models}. A estimativa é um limite inferior.',
         'spend.unknownModel': 'modelo desconhecido',
+        'spend.moreModels': 'outros modelos',
+        'spend.ratesChecked': 'Tarifas padrão conferidas em {date}.',
         'spend.about': 'aproximadamente {value}',
         'spend.atLeast': 'pelo menos {value}',
         'aria.open': 'Abrir detalhes',
@@ -373,6 +379,20 @@ window.__ModuleLoader__.load({
   .dsh-wallet-tooltip { animation: none; }
 }
 `
+
+    /**
+     * Install the stylesheet once per plugin activation instead of rendering a
+     * <style> element inside every mounted wallet. The plugin effect removes it
+     * on unload; outside the browser (contract tests) this is a no-op.
+     */
+    function installWalletStyles() {
+      if (typeof document === 'undefined' || !document.head) return () => {}
+      const style = document.createElement('style')
+      style.setAttribute('data-session-wallet-style', '')
+      style.textContent = CSS
+      document.head.append(style)
+      return () => { style.remove() }
+    }
 
     function WalletGlyph({ className }) {
       return h('svg', { className, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
@@ -663,6 +683,10 @@ window.__ModuleLoader__.load({
       }
 
       function request(account, manual) {
+        // getBalance is a direct account Remote operation and exposes no
+        // AbortSignal (only its streams do). Disposal therefore ignores a late
+        // response instead of cancelling the HTTP request; at most one is in
+        // flight and no plugin resource stays referenced after it settles.
         if (manual) publish({ refreshing: true })
         lastAttemptAt = now()
         const snapshot = ctx.locale.getSnapshot()
@@ -829,11 +853,14 @@ window.__ModuleLoader__.load({
       const ariaValue = known
         ? t(unpricedAttempts > 0 ? 'spend.atLeast' : 'spend.about', { value: costNumber })
         : t('spend.loadingShort')
-      const modelNames = known
-        ? projection.unpricedModels.map(name => formatModelName(name, t)).join(', ')
-        : ''
+      const modelLabels = known ? projection.unpricedModels.map(name => formatModelName(name, t)) : []
+      if (known && projection.unpricedModelsTruncated) modelLabels.push(t('spend.moreModels'))
+      const modelNames = modelLabels.join(', ')
+      const rateNote = known && typeof projection.ratesCheckedOn === 'string'
+        ? t('spend.ratesChecked', { date: projection.ratesCheckedOn })
+        : null
       return {
-        known, tokens, totalTokens, shown, ariaValue, unpricedAttempts, pricedAttempts, modelNames,
+        known, tokens, totalTokens, shown, ariaValue, unpricedAttempts, pricedAttempts, modelNames, rateNote,
       }
     }
 
@@ -843,7 +870,9 @@ window.__ModuleLoader__.load({
 
     function useStableSlots(balanceWidth, spendWidth, tag) {
       const floors = slotFloors(tag)
-      const [widest, setWidest] = useState({ balance: 0, spend: 0 })
+      // Seed with the first reading so mounting does not need a second render
+      // merely to reserve the width already displayed on the first pass.
+      const [widest, setWidest] = useState(() => ({ balance: balanceWidth, spend: spendWidth }))
       useLayoutEffect(() => {
         setWidest((previous) => {
           const next = {
@@ -1090,7 +1119,8 @@ window.__ModuleLoader__.load({
         id: `${panelId}-tokens`, icon: TokensGlyph, title: t('spend.tokens'), value: tokenValue(spendView.totalTokens),
       }, h(DetailRows, { rows: tokenRows })),
 
-      h('p', { className: 'dsh-wallet-note' }, t('spend.note')),
+      h('p', { className: 'dsh-wallet-note' },
+        spendView.rateNote === null ? t('spend.note') : `${t('spend.note')} ${spendView.rateNote}`),
       (balanceView.timeLabel !== null || canRefresh) && h('div', { className: 'dsh-wallet-footer' },
         balanceView.timeLabel !== null
           ? h('span', null, balanceView.timeLabel)
@@ -1213,7 +1243,6 @@ window.__ModuleLoader__.load({
       }, [panelMounted])
 
       return h(React.Fragment, null,
-        h('style', { 'data-session-wallet-style': '' }, CSS),
         h(WalletTrigger, {
           triggerRef,
           panelId,
@@ -1257,6 +1286,7 @@ window.__ModuleLoader__.load({
       }),
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, DICTS), 'session-wallet: dictionaries')
+        ctx.effect(installWalletStyles, 'session-wallet: styles')
         const balanceStore = createBalanceStore(ctx)
         ctx.effect(() => () => { balanceStore.dispose() }, 'session-wallet: balance reads')
         function SessionWalletEntry(props) {

@@ -98,6 +98,8 @@ test('spend view handles missing projection, priced usage and unpriced lower bou
     pricedAttempts: 2,
     unpricedAttempts: 0,
     unpricedModels: [],
+    unpricedModelsTruncated: false,
+    ratesCheckedOn: '2026-12-23',
     uncachedInputTokens: 100,
     cacheReadTokens: 200,
     cacheWriteTokens: 0,
@@ -112,6 +114,13 @@ test('spend view handles missing projection, priced usage and unpriced lower bou
   assert.equal(partial.shown, '≥$0.1235')
   assert.equal(partial.ariaValue, 'spend.atLeast')
   assert.equal(partial.modelNames, 'spend.unknownModel, other/model')
+  assert.equal(partial.rateNote, 'spend.ratesChecked')
+
+  const capped = deriveSpendView({ ...projection, unpricedAttempts: 40, unpricedModels: ['other/model'], unpricedModelsTruncated: true }, keyTranslate, 'en')
+  assert.equal(capped.modelNames, 'other/model, spend.moreModels')
+  const onlyOther = deriveSpendView({ ...projection, unpricedAttempts: 4, unpricedModels: [], unpricedModelsTruncated: true }, keyTranslate, 'pt')
+  assert.equal(onlyOther.modelNames, 'spend.moreModels')
+  assert.equal(deriveSpendView(projection, keyTranslate, 'pt').rateNote, 'spend.ratesChecked')
 })
 
 test('balance store shares inflight reads, normalizes wallets and distinguishes stale from failed', async () => {
@@ -138,6 +147,7 @@ test('balance store shares inflight reads, normalizes wallets and distinguishes 
   await Promise.all([store.refresh(), store.refresh()])
   assert.equal(calls, 1)
   assert.equal(metadata[0].locale, 'pt')
+  assert.equal(metadata[0].version, 'unknown')
   assert.equal(typeof metadata[0].timezoneOffsetSeconds, 'number')
   assert.equal(store.getSnapshot().status, 'ready')
   assert.deepEqual(structuredClone(store.getSnapshot().topUpWallets), [{ currency: 'USD', amount: 10.2 }])
@@ -371,5 +381,17 @@ test('mounted wallets share one visible-only periodic timer', async () => {
   stopB()
   assert.equal(clock.timers.size, 0)
   stopZero()
+  store.dispose()
+})
+
+test('balance metadata uses the DSH client version injected at runtime', async () => {
+  const versioned = loadClient({ process: { env: { DSH_CLIENT_VERSION: '9.9.9-test' } } })
+  let seen
+  const store = versioned.__test.createBalanceStore(storeContext(async (metadata) => {
+    seen = metadata
+    return { ok: true, value: null }
+  }))
+  await store.refresh()
+  assert.equal(seen.version, '9.9.9-test')
   store.dispose()
 })

@@ -42,7 +42,7 @@ test('English and Brazilian Portuguese dictionaries have the same keys', () => {
   const en = Object.keys(dictionaries.en).sort()
   const pt = Object.keys(dictionaries.pt).sort()
   assert.deepEqual(pt, en)
-  assert.equal(en.length, 41)
+  assert.equal(en.length, 43)
   // The persistent reading names both values directly; the estimate qualifier is visible.
   assert.equal(dictionaries.pt['balance.label'], 'Saldo')
   assert.equal(dictionaries.pt['spend.label'], 'Gasto')
@@ -51,6 +51,9 @@ test('English and Brazilian Portuguese dictionaries have the same keys', () => {
   assert.equal(dictionaries.en['spend.label'], 'Spent')
   assert.match(dictionaries.pt['balance.currencyNote'], /conversão cambial/i)
   assert.match(dictionaries.pt['balance.unsupported'], /não oferece a consulta de saldo/i)
+  assert.equal(dictionaries.pt['spend.moreModels'], 'outros modelos')
+  assert.match(dictionaries.en['spend.ratesChecked'], /\{date\}/)
+  assert.match(dictionaries.pt['spend.note'], /subagentes/i)
 })
 
 test('plugin styling uses theme variables rather than literal colors', () => {
@@ -114,4 +117,39 @@ test('plugin styling uses theme variables rather than literal colors', () => {
   assert.match(rows, /gap: 6px 16px;/)
   assert.match(rows, /color: var\(--dsw-alias-label-tertiary\);/)
   assert.doesNotMatch(css, /dsh-wallet-close|dsh-wallet-big-value|dsh-wallet-tokens-title|dsh-wallet-section-label/)
+})
+
+test('plugin activation shares one stylesheet and removes it on unload', () => {
+  const appended = []
+  const style = {
+    attributes: {},
+    removed: false,
+    textContent: '',
+    setAttribute(name, value) { this.attributes[name] = value },
+    remove() { this.removed = true },
+  }
+  const document = {
+    head: { append(node) { appended.push(node) } },
+    createElement(tag) {
+      assert.equal(tag, 'style')
+      return style
+    },
+  }
+  const client = loadFactory({ document })
+  const disposers = []
+  client.apply({
+    effect(effect) {
+      const dispose = effect()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return dispose
+    },
+    locale: { register() { return () => {} }, getSnapshot() { return { active: 'en' } } },
+    get() { return null },
+    slots: { inject(_key, install) { install() }, register() { return () => {} } },
+  })
+  assert.equal(appended.length, 1)
+  assert.equal(style.attributes['data-session-wallet-style'], '')
+  assert.match(style.textContent, /\.dsh-session-wallet-pill/)
+  for (const dispose of disposers.reverse()) dispose()
+  assert.equal(style.removed, true)
 })
